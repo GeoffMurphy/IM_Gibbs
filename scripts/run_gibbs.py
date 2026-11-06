@@ -65,7 +65,7 @@ from imgibbs.sampler import (                                  # noqa: E402
     legendre_basis, resolve_gs_solve, run_chain, signal_prior,
 )
 
-N_K_BINS = 5                       # ceiling; kbins_from_crop may return fewer
+N_K_BINS = 5                       # default ceiling; kbins_from_crop may return fewer
 
 
 def parse_args():
@@ -107,6 +107,10 @@ def parse_args():
                         "chain starts at the answer, which is how every run "
                         "before 2026-11 started (docs/STATUS.md). Diagnostic "
                         "only, and only with a mock.")
+    p.add_argument('--n-kbins', type=int, default=N_K_BINS,
+                   help=f'most k-bins to use (default {N_K_BINS}); fewer '
+                        'are used if the emptiest bin would hold under 20 '
+                        'modes. Log-spaced from the footprint k_min.')
     p.add_argument('--S-start-real', type=int, default=8,
                    help="realisations averaged for --S-start expected "
                         "(default 8)")
@@ -354,7 +358,7 @@ def main():
         w = np.ones(np.prod(shape))
 
     sig_k, idxs, kbin_meta = kbins_from_crop(data_cube, box_dims,
-                                            max_bins=N_K_BINS)
+                                            max_bins=args.n_kbins)
 
     # Starting S: the expected power under the fiducial cosmology, from
     # realisations independent of the one in the data.
@@ -509,7 +513,7 @@ def main():
               'tol': args.tol, 'seed': args.seed, 'flagging': flagging,
               'burn': burn,
               'S_start': args.S_start, 'S_start_scale': args.S_start_scale,
-              'S_start_pk': pk0.tolist(),
+              'n_kbins_max': args.n_kbins, 'S_start_pk': pk0.tolist(),
               'true_pk': (None if mock is None else
                           binned_power(mock.hi, sig_k, idxs).tolist()),
               'fix_S': bool(args.fix_S),
