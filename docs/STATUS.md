@@ -1783,6 +1783,22 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
     configuration, 5000 samples, burn 500, four independent seeds, started at
     0.5x / 1x / 2x the expected power and at a flat spectrum with the
     expected geometric-mean amplitude (`--S-start flat`).
+    Cancelled after ~2.7 h (~300 samples per chain) to move to 12 k-bins;
+    resubmitted as job 14575332 with `--n-kbins 12` (new flag, default 5),
+    otherwise identical. With 12 bins the Fisher forecast gives
+    sigma_P/P <= 0.21 in bins 0–7 (k 0.055–0.64), 0.35 in bin 8, and > 0.7
+    in bins 9–11. Visible-mode / all-mode power per bin: 1.0 (bins 0–3),
+    0.87, 0.78, 0.72, 0.75, 0.90, 0.93, 0.98, 1.0.
+- The PCA comparison's noise subtraction is biased high. The noise-only
+  realisations are cleaned with the data's PCA modes held fixed, but those
+  modes were fitted to the data, noise included, and remove ~1.2% of the
+  data's own noise at k > 0.3 (cleaning the mock's noise with modes from
+  the noise-free cube instead matches the realisations to 0.4%). Since the
+  signal is 2.4% / 0.6% / 0.1% of the cleaned power in bins 2 / 3 / 4, this
+  makes PCA/true 0.46 in bin 2 (mostly this bias, not signal loss) and
+  negative in bins 3–4, which the log plot drops. To fix in the notebook
+  (split-half cross-power, or re-derive the modes per noise realisation)
+  with the 12-bin rerun.
 - Which bins the data can constrain is now estimated per run: a Fisher
   forecast `sigma_P/P` from the per-mode data-to-prior ratio
   `q = <w> |B|^2 P / N`. With the 1.5 deg beam it gives 0.13 / 0.11 / 0.10 /
