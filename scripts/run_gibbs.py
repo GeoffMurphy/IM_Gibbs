@@ -96,12 +96,14 @@ def parse_args():
                    help='write the full x sample every N iterations '
                         '(default 1; 0 never). Each is ~6 MB; Pk/F/g traces '
                         'are always written every iteration.')
-    p.add_argument('--S-start', choices=('expected', 'truth'),
+    p.add_argument('--S-start', choices=('expected', 'flat', 'truth'),
                    default='expected',
                    help="starting S. 'expected' (default): the mean HI power "
                         "of --S-start-real independent realisations, i.e. "
                         "the fiducial cosmology, not the realisation in the "
-                        "data. 'truth': the power of the mock's own HI -- the "
+                        "data. 'flat': a constant at the geometric mean of "
+                        "the expected power -- the right amplitude, no shape. "
+                        "'truth': the power of the mock's own HI -- the "
                         "chain starts at the answer, which is how every run "
                         "before 2026-11 started (docs/STATUS.md). Diagnostic "
                         "only, and only with a mock.")
@@ -363,6 +365,8 @@ def main():
     else:
         pk0, pk0_std = expected_hi_power(grid, sig_k, idxs,
                                          n_real=args.S_start_real)
+        if args.S_start == 'flat':
+            pk0 = np.full_like(pk0, np.exp(np.mean(np.log(pk0))))
     pk0 = pk0 * args.S_start_scale
     S = signal_prior(pk0, idxs, kbin_meta['dc_index'])
     print(f'S start      : {args.S_start} x {args.S_start_scale:g}, '
