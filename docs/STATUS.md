@@ -1768,8 +1768,21 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
     against the signal there (cf. "The `S` step steals from `g`").
     Modelling ground spill alone on the same mock puts bin 0 at 33x after 25
     samples.
-  - Start-scale chains (0.1x / 1x / 10x, 2000 samples) for this
-    configuration are running on ilifu.
+  - **Start-scale test, all three systematics, 2000 samples, burn 300**
+    (ilifu, 2026-11-05/06, seed 1 for all three starts, 17–28 s/sample,
+    median ~85 matvecs). Bins 0–2 reach the same posterior from 0.1x, 1x and
+    10x (max/min of medians 1.012, 1.002, 1.001); bins 3–4 stay where they
+    start (6.1 and 24). Posterior / true: **1.24 (1.03–1.47), 1.05
+    (0.96–1.11), 0.815 (0.76–0.88)**; against the visible-mode truth 1.24,
+    1.03, **1.05**. tau 20–36 in bins 0–2. So the 300-sample notebook's
+    bin 0 tail was burn-in, as read. With all three systematics bin 0
+    settles about 1 sigma high, ~0.4 above the ground-spill-only value (0.86),
+    consistent with the near-degenerate ground-spill/leakage direction
+    trading some power into bin 0.
+  - Longer chains for paper figures (2026-11-06, ilifu job 14573453): same
+    configuration, 5000 samples, burn 500, four independent seeds, started at
+    0.5x / 1x / 2x the expected power and at a flat spectrum with the
+    expected geometric-mean amplitude (`--S-start flat`).
 - Which bins the data can constrain is now estimated per run: a Fisher
   forecast `sigma_P/P` from the per-mode data-to-prior ratio
   `q = <w> |B|^2 P / N`. With the 1.5 deg beam it gives 0.13 / 0.11 / 0.10 /
