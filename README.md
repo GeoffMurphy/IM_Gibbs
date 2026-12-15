@@ -94,7 +94,7 @@ print(mock.summary())
 | H I: lognormal density, H I bias, linear RSD | `fastbox.tracers.generate_hi_mock` |
 | foreground: synchrotron + point sources, Santos et al. (2005) angular spectra, a power law per pixel with a varying index, plus the CMB | `fastbox.foregrounds.ForegroundModel` |
 | beam: Gaussian, FWHM ∝ 1/ν | `imgibbs.gaussian_beam` |
-| systematics: ground spill, 1/f, polarisation leakage, or any combination (`'all'`) | `imgibbs.systematics` |
+| systematics: ground spill, 1/f, polarisation leakage, atmospheric emission, a multiplicative gain error, or any combination (`'all'` is the first three) | `imgibbs.systematics` |
 | noise: `T_sys / sqrt(dnu dt)`, 16 K, 1000 s | — |
 | footprint: a tilted drift-scan band, ~63% of the map | `imgibbs.drift_footprint` |
 
@@ -159,14 +159,27 @@ is usually a smaller and more structured thing than the systematic as a whole.
 
 An instrumental systematic can be sampled as a fourth block,
 `d = w * (Us s + Uf f + Ug g) + n`, where `Ug` is a fixed low-rank basis and
-`g` a short vector of amplitudes. Ground spill, 1/f and leakage are
-implemented, alone or together (`imgibbs.CompositeBasis` stacks them into one
-`g`):
+`g` a short vector of amplitudes. Ground spill, 1/f, leakage, atmosphere and
+a multiplicative gain are implemented, alone or together
+(`imgibbs.CompositeBasis` stacks them into one `g`):
 
 ```bash
 python scripts/run_gibbs.py 6 --mock-systematic groundspill --groundspill --gs-period 17.5
 python scripts/run_gibbs.py 6 --mock-systematic all --groundspill --onef --leakage
+python scripts/run_gibbs.py 6 --mock-beam-fwhm 1.5 --beam-fwhm 1.5 \
+    --mock-systematic atmosphere,gain --atmosphere --gain
 ```
+
+The atmosphere (`imgibbs.atmosphere_basis`) is ~2 K x airmass, smooth in
+frequency and not beamed, with a different level in each observing session
+(strips across the scan). Without a beam the foreground block absorbs it, so
+`--atmosphere` needs one. The gain block (`imgibbs.ModulatedBasis`) is a
+fractional gain error `gamma` -- 1/f in scan and frequency -- times a
+reference sky, by default the data's own per-pixel foreground projection.
+On the mock sky, which is a 3.6 K monopole with only ~10 mK of spatial
+structure, it is degenerate with the additive 1/f block (overlap 0.999):
+`gamma x T` is then `gamma x constant`. The two only separate on a sky with
+real spatial structure.
 
 Two measured facts shape the whole thing, and both are worth knowing before
 using it.

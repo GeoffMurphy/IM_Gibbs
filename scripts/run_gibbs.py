@@ -55,7 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from imgibbs import (                                          # noqa: E402
     CompositeBasis, kbins_from_crop, groundspill_basis, leakage_basis,
     onef_basis, ripple_wavenumber, gaussian_beam, beam_fwhm, load_beam_table,
-    beam_project,
+    beam_project, atmosphere_basis, gain_basis, gain_reference,
+    deflate_per_pixel,
 )
 from imgibbs.mock import (                                     # noqa: E402
     DEL_NU, DEL_T, MOCK_SHAPE, SYSTEMATICS, T_SYS, _systematic_names,
@@ -260,6 +261,42 @@ def parse_args():
                         'ripple period, not sampled.')
     o.add_argument('--leak-prior', type=float, default=1e-2,
                    help='prior std on each leakage amplitude, K (default 1e-2)')
+    a = p.add_argument_group(
+        'atmosphere and multiplicative gain',
+        'Two more blocks in the same g. The atmosphere is spectrally smooth '
+        'and unbeamed: without a beam the foreground absorbs it, so it is '
+        'only modelled with one. The gain block is a fractional gain error '
+        'gamma times a reference sky (imgibbs.ModulatedBasis).')
+    a.add_argument('--atmosphere', action='store_true',
+                   help='sample an atmosphere block: session strips x scan '
+                        'polynomial x one smooth spectrum (needs a beam)')
+    a.add_argument('--atm-sessions', type=int, default=3,
+                   help='observing sessions (strips across the scan) in the '
+                        'model (default 3, as the mock)')
+    a.add_argument('--atm-order', type=int, default=1,
+                   help='polynomial order of the weather drift along the scan '
+                        '(default 1)')
+    a.add_argument('--atm-index', type=float, default=0.0,
+                   help='spectral index of the atmosphere (default 0)')
+    a.add_argument('--atm-prior', type=float, default=10.0,
+                   help='prior std on each atmosphere amplitude, K (default '
+                        '10: the level is ~3 K, like the smooth spill)')
+    a.add_argument('--gain', action='store_true',
+                   help='sample a multiplicative gain block: 1/f KL modes '
+                        'in scan x frequency, times a reference sky')
+    a.add_argument('--gain-ref', choices=('data', 'mock'), default='data',
+                   help='the reference sky: data = the per-pixel '
+                        'foreground-basis projection of the data (default); '
+                        'mock = the true beamed sky (diagnostic)')
+    a.add_argument('--gain-deflate', choices=('auto', 'on', 'off'),
+                   default='auto',
+                   help='remove from the gain templates what the foreground '
+                        'model can fit: per pixel without a beam, B Uf with '
+                        'one. auto (the default): on without a beam, off '
+                        'with one, as --onef-deflate')
+    a.add_argument('--gain-prior', type=float, default=1e-2,
+                   help='prior std on each gain amplitude, FRACTIONAL '
+                        '(default 1e-2)')
     bm = p.add_argument_group(
         'beam',
         'Convolve the sky (signal and foreground) with a chromatic Gaussian '
@@ -470,7 +507,8 @@ def main():
     # finding 9 of 'The beam in the MODEL'). Projecting that part out leaves
     # what the model can fit unchanged and removes that near-null direction,
     # though not the one against B Us s. Integrating g out removes both.
-    gs_solve = (None if not (args.groundspill or args.onef or args.leakage)
+    gs_solve = (None if not (args.groundspill or args.onef or args.leakage
+                             or args.atmosphere or args.gain)
                 else resolve_gs_solve(args.gs_solve, beam))
     if gs_smooth and beam is not None and gs_solve == 'joint':
         sys_basis = beam_project(sys_basis, beam.full_transfer(), evecs,
@@ -504,6 +542,43 @@ def main():
         print(f'leakage      : {b.n_params} params ({b.n_s} spatial x '
               f'{b.n_t} spectral), RM {args.leak_rm:g} rad m^-2, prior std '
               f'{args.leak_prior:g} K')
+    if args.atmosphere:
+        if beam is None:
+            raise SystemExit('--atmosphere needs a beam: the atmosphere is '
+                             'smooth in frequency, so without one the '
+                             'foreground block absorbs it pixel by pixel and '
+                             'the block is degenerate with f')
+        b = atmosphere_basis(grid.freqs, shape, n_sessions=args.atm_sessions,
+                             order=args.atm_order, index=args.atm_index)
+        blocks.append(b)
+        priors.append(np.full(b.n_params, args.atm_prior ** 2))
+        names.append('atmosphere')
+        print(f'atmosphere   : {b.n_params} params ({args.atm_sessions} '
+              f'sessions x scan order {args.atm_order}), prior std '
+              f'{args.atm_prior:g} K')
+    gain_deflate = None
+    if args.gain:
+        if args.gain_ref == 'mock':
+            if mock is None:
+                raise SystemExit('--gain-ref mock needs a mock')
+            ref = mock.sky * mock.mask
+        else:
+            ref = gain_reference(data_cube, evecs)
+        b, _ = gain_basis(grid.freqs, shape, ref)
+        gain_deflate = (args.gain_deflate == 'on'
+                        or (args.gain_deflate == 'auto' and beam is None))
+        if gain_deflate:
+            b = (deflate_per_pixel(b, evecs) if beam is None else
+                 beam_project(b, beam.full_transfer(), evecs,
+                              rows=range(b.n_t)))
+        blocks.append(b)
+        priors.append(np.full(b.n_params, args.gain_prior ** 2))
+        names.append('gain')
+        print(f'gain         : {b.n_params} params ({b.n_s} scan x {b.n_t} '
+              f'spectral KL modes) x {args.gain_ref} reference sky '
+              f'(mean {ref[ref != 0].mean():.3f} K), '
+              + ('' if gain_deflate else 'not ')
+              + f'deflated, prior std {args.gain_prior:g} (fractional)')
     if len(blocks) > 1:
         sys_basis = CompositeBasis(blocks, names)
         G = np.concatenate(priors)
@@ -560,6 +635,15 @@ def main():
               'leakage': bool(args.leakage),
               'leak_rm': args.leak_rm if args.leakage else None,
               'leak_prior_K': args.leak_prior if args.leakage else None,
+              'atmosphere': bool(args.atmosphere),
+              'atm_sessions': args.atm_sessions if args.atmosphere else None,
+              'atm_order': args.atm_order if args.atmosphere else None,
+              'atm_index': args.atm_index if args.atmosphere else None,
+              'atm_prior_K': args.atm_prior if args.atmosphere else None,
+              'gain': bool(args.gain),
+              'gain_ref': args.gain_ref if args.gain else None,
+              'gain_deflate': gain_deflate,
+              'gain_prior_frac': args.gain_prior if args.gain else None,
               'gs_smooth_prior_K': (args.gs_smooth_prior
                                     if args.groundspill and gs_smooth
                                     else None),

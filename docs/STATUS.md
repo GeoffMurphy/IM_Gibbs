@@ -4,7 +4,7 @@ The working record for this repository: what the current configuration is, why
 it is that way, and what is still wrong with it. Read this before trusting a
 number out of here.
 
-Last substantive update: 2026-11-05 (switched to fully generated mocks).
+Last substantive update: 2026-12-15 (atmosphere and multiplicative gain blocks).
 
 > **Since 2026-11-05 nothing here reads observational data.** Every notebook,
 > script and test runs on mocks built by `imgibbs.mock` — FastBox H I and
@@ -1679,6 +1679,83 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 ---
 
 ## Changelog
+
+### 2026-12-15 — atmosphere and multiplicative gain blocks
+
+Two more systematics, as mock terms (`make_mock(systematic='atmosphere')`,
+`'gain'`) and as model blocks (`run_gibbs.py --atmosphere`, `--gain`). Both
+go in the same `g` as the other three and work with the marginal `g` solve.
+`systematic='all'` still means ground spill + 1/f + leakage
+(`mock.ALL_SYSTEMATICS`), so every earlier `'all'` command is unchanged, and
+the new systematics draw from streams of their own, so adding them does not
+move the existing draws.
+
+- **Atmosphere** (`atmosphere_basis`, `atmosphere_cube`): ~2 K at zenith x
+  airmass, smooth in frequency (index 0 by default), not beamed. Each
+  observing session (default: three strips across the scan at el 41.5 / 32 /
+  41.5 deg, soft overlapping edges) has its own level, plus a weather drift
+  along the scan (Legendre order 1, 10 mK). The templates are the sessions'
+  shares of each pixel x the scan polynomial: 6 amplitudes, in K. Without a
+  beam the foreground absorbs it exactly (tested), so `--atmosphere` refuses
+  to run without one.
+- **Gain** (`ModulatedBasis`, `gain_basis`, `gain_reference`,
+  `deflate_per_pixel`): `gamma(x, nu) x T`, gamma a 1/f process in scan x
+  frequency (the 1/f KL modes, not deflated), T the beamed sky. In the mock T
+  is the true beamed sky; in the fit it is the data's per-pixel projection
+  onto the foreground basis (`--gain-ref data`; `mock` for the truth).
+  Amplitudes are fractional. `--gain-deflate auto` mirrors `--onef-deflate`.
+
+**Injection arms** (laptop, 2026-12-15): Gaussian 1.5 deg beam in mock and
+model, 6 Legendre modes, 12 k-bins, mock seed 0, ONE chain of 80 samples
+each, median over samples 20-79, P(k) over the all-mode truth (beam-visible
+modes make bins 2-4 differ from 1 in the control too -- compare to the
+control, not to 1):
+
+| arm | bin 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| control (nothing injected) | 1.23 | 1.22 | 1.48 | 1.74 | 2.39 | 1.01 | 0.76 | 0.93 |
+| atmosphere, not modelled | 1.28 | 1.21 | 1.52 | 1.75 | 2.39 | 1.01 | 0.76 | 0.93 |
+| atmosphere, `--atmosphere` | 1.53 | 1.35 | 1.77 | 1.85 | 2.56 | 1.25 | 0.91 | 1.01 |
+| gain (1 mK), not modelled | **20.4** | 2.66 | 1.83 | 1.70 | 2.36 | 1.00 | 0.76 | 0.93 |
+| gain, `--gain` | 1.12 | 1.19 | 1.63 | 1.54 | 2.11 | 1.04 | 0.89 | 0.83 |
+| gain, `--onef` only | 1.12 | 1.18 | 1.63 | 1.55 | 2.11 | 1.04 | 0.89 | 0.83 |
+
+What this says, at the depth one short chain per arm allows:
+
+1. **An unmodelled gain error is as damaging as unmodelled 1/f under a
+   beam** (bin 0 20x; the 1/f equivalent was 35x on 2026-11-12), and the
+   block removes it. Gain amplitudes recovered to 1-9% of truth.
+2. **On the mock sky the gain block is the additive 1/f block.** The mock
+   sky is a 3.6 K monopole (mostly CMB) with only 10 mK rms of spatial
+   structure over the 21 x 13.5 deg map, so `gamma x T` is `gamma x
+   constant`: template overlap 0.999, and `--onef` alone gives the same
+   P(k) to two decimals. The block only becomes distinct on a sky with real
+   spatial structure (bright sources, a Galactic gradient) -- and the real
+   L-band sky is likely much more structured than this mock. Not checked
+   here; worth doing before reading anything into gain-vs-1/f comparisons.
+3. **The atmosphere did no damage even unmodelled** with this Gaussian
+   beam: ~0.3 K session steps with 1.5-pixel edges are mostly absorbed by
+   `B Uf f`. Modelling it moved bins 0-2 up 10-25%, within what one 80-sample
+   chain can resolve. Its session levels are not identifiable (the common
+   level sits in `f`'s k_perp = 0 mode; recovered 0.10 / 0.47 / 0.10 K
+   against 1.64 / 1.91 / 1.64 K), but the summed cube is recovered to
+   2.4 mK of 289 mK. Not yet tested with the measured L-band beam, where
+   the smooth ground spill DID need modelling (finding 9).
+
+**A latent bug fixed on the way: the 1/f KL basis was not reproducible
+across processes.** The 1/f covariance is circulant, so its eigenvectors are
+exactly degenerate cos/sin pairs and `eigh` returns any rotation within
+each pair (the "swapped modes" trap noted on 2026-11-14). A mock reloaded
+in another process rebuilt a rotated basis, and even the TRUE `g` left a
+0.67 mK residual against a 1 mK systematic. `_kl_modes` now replaces each
+degenerate group by a basis fixed by its span (`_canonical_eigenvectors`);
+the cross-process residual is 4e-18 K. The span is unchanged, so earlier
+chains are statistically unaffected, but saved 1/f `g` traces from before
+this commit are in an arbitrary rotation of today's basis. An odd number of
+KL modes splits a pair and now warns.
+
+Cost, same machine with five chains sharing 12 cores: control 10 s/sample,
+atmosphere 18-21 s, gain 12-15 s; alone with 4 threads, `--onef` 4.3 s.
 
 ### 2026-11-05 — mock data throughout
 

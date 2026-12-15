@@ -14,9 +14,11 @@ and this module builds every term of it:
   the band by a spatially varying power law. Plus the CMB monopole.
 * **B** -- a chromatic Gaussian primary beam (:func:`imgibbs.gaussian_beam`).
   It acts on the sky and on nothing else.
-* **systematic** -- ground spill, 1/f or polarisation leakage, from the
-  equations in :mod:`imgibbs.systematics`. Not beamed: they enter through
-  the far sidelobes and the receiver.
+* **systematic** -- ground spill, 1/f, polarisation leakage, atmospheric
+  emission or a multiplicative gain error, from the equations in
+  :mod:`imgibbs.systematics`. Not beamed: they enter through the far
+  sidelobes, the near field and the receiver. The gain error multiplies the
+  beamed sky.
 * **n** -- white radiometer noise, ``T_sys / sqrt(dnu dt)`` per voxel.
 * **w** -- a drift-scan footprint: a tilted band across the map with rounded
   ends, filling ~60% of the bounding box.
@@ -43,7 +45,8 @@ import numpy as np
 from .beam import gaussian_beam
 from .grid import NU0, NU1, NCHAN, PIX_DEG, survey_grid
 from .systematics import (
-    CompositeBasis, groundspill_cube, leakage_basis, onef_basis, realise,
+    ATM_ELEVATIONS, T_ATM_ZENITH, CompositeBasis, atmosphere_cube,
+    gain_basis, groundspill_cube, leakage_basis, onef_basis, realise,
 )
 
 #: The working grid: (RA, Dec, frequency) pixels.
@@ -218,10 +221,21 @@ SYSTEMATICS = {
     'onef': dict(rms=1e-3, alpha=1.0, beta=1.0, knee_cycles=1.0,
                  n_scan=2, n_spec=2),
     'leakage': dict(rms=1e-3, rm=1000.0),
+    # rms here is the weather drift; the session levels are t_zenith x airmass.
+    'atmosphere': dict(rms=1e-2, t_zenith=T_ATM_ZENITH,
+                       elevations=list(ATM_ELEVATIONS), order=1, index=0.0),
+    # rms is of gamma x (beamed sky), K; gamma is a 1/f process.
+    'gain': dict(rms=1e-3, alpha=1.0, beta=1.0, knee_cycles=1.0,
+                 n_scan=2, n_spec=2),
 }
 
+#: What ``systematic='all'`` means: the three additive systematics every
+#: result in docs/STATUS.md before December 2026 was run with. Atmosphere and
+#: gain are named explicitly, so existing ``'all'`` runs are unchanged.
+ALL_SYSTEMATICS = ('groundspill', 'onef', 'leakage')
 
-def systematic_cube(name, grid, seed=None, **kwargs):
+
+def systematic_cube(name, grid, seed=None, sky=None, **kwargs):
     """A systematic contaminant on ``grid``, from :mod:`imgibbs.systematics`.
 
     Returns ``(cube, basis, g_true)``: the cube in K, the
@@ -247,6 +261,18 @@ def systematic_cube(name, grid, seed=None, **kwargs):
     elif name == 'leakage':
         basis = leakage_basis(freqs, shape, rm=p['rm'])
         prior_var = np.full(basis.g_shape, 1.0 / basis.n_params)
+    elif name == 'atmosphere':
+        return atmosphere_cube(freqs, shape, t_zenith=p['t_zenith'],
+                               elevations=p['elevations'], rms=p['rms'],
+                               order=p['order'], index=p['index'], rng=rng)
+    elif name == 'gain':
+        if sky is None:
+            raise ValueError('the gain systematic multiplies the sky; '
+                             'pass sky=')
+        basis, prior_var = gain_basis(freqs, shape, sky,
+                                      alpha=p['alpha'], beta=p['beta'],
+                                      knee_cycles=p['knee_cycles'],
+                                      n_scan=p['n_scan'], n_spec=p['n_spec'])
     else:
         raise ValueError(f'unknown systematic {name!r}; '
                          f'choose from {sorted(SYSTEMATICS)}')
@@ -259,7 +285,7 @@ def _systematic_names(systematic):
     if systematic is None:
         return None
     if isinstance(systematic, str):
-        names = (list(SYSTEMATICS) if systematic == 'all'
+        names = (list(ALL_SYSTEMATICS) if systematic == 'all'
                  else [s for s in systematic.split(',') if s])
     else:
         names = list(systematic)
@@ -272,7 +298,7 @@ def _systematic_names(systematic):
     return names or None
 
 
-def systematics_cube(systematic, grid, seed=None, sys_kwargs=None):
+def systematics_cube(systematic, grid, seed=None, sys_kwargs=None, sky=None):
     """One systematic or several, summed. See :func:`systematic_cube`.
 
     ``systematic`` is a name, a list of names, or ``'all'``. With one name
@@ -296,7 +322,7 @@ def systematics_cube(systematic, grid, seed=None, sys_kwargs=None):
         own = (sys_kwargs[name] if isinstance(sys_kwargs.get(name), dict)
                else sys_kwargs)
         kw = {**SYSTEMATICS[name], **own}
-        cube, basis, g = systematic_cube(name, grid, seed, **kw)
+        cube, basis, g = systematic_cube(name, grid, seed, sky=sky, **kw)
         return cube, basis, g, kw
     unknown = set(sys_kwargs) - set(names)
     if unknown:
@@ -310,7 +336,7 @@ def systematics_cube(systematic, grid, seed=None, sys_kwargs=None):
         kw = {**SYSTEMATICS[name], **sys_kwargs.get(name, {})}
         c, b, g = systematic_cube(name, grid,
                                   int(streams[name].generate_state(1)[0]),
-                                  **kw)
+                                  sky=sky, **kw)
         cube += c
         parts.append(b)
         gs.append(np.asarray(g).ravel())
@@ -377,10 +403,17 @@ class Mock:
         if self.sys_basis is None:
             return 'none'
         name, kw = self.config['systematic'], self.config['sys_kwargs']
+
+        def one(n, k):
+            if n == 'atmosphere':
+                return (f"atmosphere {k['t_zenith']:g} K at zenith, "
+                        f"el {', '.join(f'{e:g}' for e in k['elevations'])}"
+                        f" deg, weather {k['rms']:.1e} K")
+            return f"{n} {k['rms']:.1e} K"
         if isinstance(name, str):
-            return (f"{name}, rms {kw['rms']:.1e} K, "
+            return (f"{one(name, kw)}, "
                     f"{self.sys_basis.n_params} amplitudes")
-        each = ', '.join(f"{n} {kw[n]['rms']:.1e} K" for n in name)
+        each = ', '.join(one(n, kw[n]) for n in name)
         return (f'{each} (rms each); {self.systematic[self.mask > 0].std():.1e}'
                 f' K together, {self.sys_basis.n_params} amplitudes')
 
@@ -416,9 +449,12 @@ def make_mock(shape=MOCK_SHAPE, seed=0, beam_fwhm=BEAM_FWHM, beam_nu_ref=None,
     beam_index : float
         Chromatic index, FWHM ~ nu^-index.
     systematic : str, list of str, or None
-        ``'groundspill'``, ``'onef'``, ``'leakage'``, a list of them (or a
-        comma-separated string), or ``'all'``. Several are summed, and
-        ``sys_basis`` is then a :class:`~imgibbs.CompositeBasis`.
+        ``'groundspill'``, ``'onef'``, ``'leakage'``, ``'atmosphere'``,
+        ``'gain'``, a list of them (or a comma-separated string), or
+        ``'all'`` -- the first three only (:data:`ALL_SYSTEMATICS`). Several
+        are summed, and ``sys_basis`` is then a
+        :class:`~imgibbs.CompositeBasis`. ``'gain'`` multiplies the beamed
+        sky (HI + foreground), not the other systematics or the noise.
     sys_kwargs : dict
         Overrides for :data:`SYSTEMATICS`. With several systematics, keyed by
         name: ``{'leakage': {'rm': 500}}``.
@@ -454,9 +490,13 @@ def make_mock(shape=MOCK_SHAPE, seed=0, beam_fwhm=BEAM_FWHM, beam_nu_ref=None,
         beam = gaussian_beam(grid.freqs, shape, beam_fwhm, beam_nu_ref,
                              index=beam_index, pix_deg=PIX_DEG)
 
+    sky = hi + fg
+    if beam is not None:
+        sky = beam.apply(sky)
+
     names = _systematic_names(systematic)
     sys_cube, sys_basis, g_true, sys_kwargs = systematics_cube(
-        names, grid, seeds['systematic'], sys_kwargs)
+        names, grid, seeds['systematic'], sys_kwargs, sky=sky)
     systematic = (None if names is None else
                   names[0] if len(names) == 1 else names)
 
@@ -464,9 +504,6 @@ def make_mock(shape=MOCK_SHAPE, seed=0, beam_fwhm=BEAM_FWHM, beam_nu_ref=None,
     noise = np.random.default_rng(seeds['noise']).normal(scale=sigma,
                                                          size=shape)
 
-    sky = hi + fg
-    if beam is not None:
-        sky = beam.apply(sky)
     cube = (sky + sys_cube + noise) * mask
     # A flagged voxel is one that is exactly zero; make sure no real one is.
     cube[(mask > 0) & (cube == 0)] = 1e-12
@@ -502,9 +539,12 @@ def load_mock(path):
                              index=config['beam_index'], pix_deg=PIX_DEG)
     sys_basis = None
     if config['systematic'] is not None:
+        sky = arrays['hi'] + arrays['foreground']
+        if beam is not None:
+            sky = beam.apply(sky)
         _, sys_basis, _, _ = systematics_cube(config['systematic'], grid,
                                               config['seeds']['systematic'],
-                                              config['sys_kwargs'])
+                                              config['sys_kwargs'], sky=sky)
     mask = np.broadcast_to(arrays.pop('mask')[:, :, None], shape).astype(float)
     return Mock(grid=grid, mask=mask, beam=beam, sys_basis=sys_basis,
                 g_true=arrays.pop('g_true', None), config=config, **arrays)
