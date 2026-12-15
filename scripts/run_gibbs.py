@@ -162,6 +162,11 @@ def parse_args():
                     type=_mock_systematic,
                     help='inject this systematic: ' + ', '.join(SYSTEMATICS)
                          + ', a comma-separated list, or all (default: none)')
+    mk.add_argument('--mock-del-t', type=float, default=DEL_T,
+                    help=f'integration time per voxel, s (default {DEL_T:g}). '
+                         'Sets the radiometer noise of the mock, and the '
+                         'noise variance N the model assumes follows it. '
+                         'With --data .npz, N follows the mock file instead.')
     mk.add_argument('--mock-sys-rms', type=float, default=None,
                     help='rms of each injected systematic, K (default '
                          '1e-3, about the HI rms)')
@@ -235,6 +240,16 @@ def parse_args():
                    help='sample a 1/f block: the leading KL modes of a 1/f '
                         'covariance, with the foreground span deflated out '
                         '(imgibbs.onef_basis) -- the part f cannot absorb')
+    o.add_argument('--onef-deflate', choices=('auto', 'on', 'off'),
+                   default='auto',
+                   help='project the foreground span out of the 1/f '
+                        'templates. auto (the default): on without a beam, '
+                        'off with one. ~99%% of an injected 1/f lies inside '
+                        'the foreground span; without a beam f absorbs it, '
+                        'but the 1/f is not beamed and B Uf f cannot, and '
+                        'deflating then put 35x the H I power into the '
+                        'lowest of 12 bins (docs/STATUS.md). Same mechanism '
+                        'as --gs-smooth.')
     o.add_argument('--onef-prior', type=float, default=1e-2,
                    help='prior std on each 1/f amplitude, K (default 1e-2)')
     o.add_argument('--leakage', action='store_true',
@@ -318,7 +333,7 @@ def load_data(args):
         mock = make_mock(shape=tuple(args.mock_shape), seed=args.mock_seed,
                          beam_fwhm=args.mock_beam_fwhm,
                          systematic=args.mock_systematic,
-                         sys_kwargs=sys_kwargs)
+                         sys_kwargs=sys_kwargs, del_t=args.mock_del_t)
         os.makedirs(args.out, exist_ok=True)
         mock.save(os.path.join(args.out, 'mock.npz'))
         print(mock.summary())
@@ -468,13 +483,18 @@ def main():
     blocks, priors, names = [], [], []
     if sys_basis is not None:
         blocks, priors, names = [sys_basis], [G], ['groundspill']
+    onef_deflate = None
     if args.onef:
-        b, _ = onef_basis(grid.freqs, shape, fg_basis=evecs)
+        onef_deflate = (args.onef_deflate == 'on'
+                        or (args.onef_deflate == 'auto' and beam is None))
+        b, _ = onef_basis(grid.freqs, shape,
+                          fg_basis=evecs if onef_deflate else None)
         blocks.append(b)
         priors.append(np.full(b.n_params, args.onef_prior ** 2))
         names.append('onef')
         print(f'1/f          : {b.n_params} params ({b.n_s} scan x {b.n_t} '
-              f'spectral KL modes, foreground span deflated), prior std '
+              f'spectral KL modes, foreground span '
+              f'{"deflated" if onef_deflate else "kept"}), prior std '
               f'{args.onef_prior:g} K')
     if args.leakage:
         b = leakage_basis(grid.freqs, shape, rm=args.leak_rm)
@@ -502,14 +522,18 @@ def main():
     # ------------------------------------------------------------------
     # Noise
     # ------------------------------------------------------------------
-    N = (T_SYS**2) / (DEL_NU * DEL_T)
-    print(f'noise        : T_sys {T_SYS:g} K, channel {DEL_NU/1e6:.6f} MHz, '
+    # The model's noise follows the mock it samples; a plain cube is assumed
+    # to have the default radiometer noise.
+    del_t = (float(mock.config['del_t']) if mock is not None else DEL_T)
+    N = (T_SYS**2) / (DEL_NU * del_t)
+    print(f'noise        : T_sys {T_SYS:g} K, t {del_t:g} s, '
+          f'channel {DEL_NU/1e6:.6f} MHz, '
           f'N = {N:.4e} K^2')
 
     burn = args.burn if args.burn is not None else args.n_samples // 4
     config = {'shape': list(shape), 'box_dims': list(box_dims),
               'n_modes': n_modes, 'n_samples': args.n_samples,
-              'T_sys': T_SYS, 'del_nu_Hz': DEL_NU, 'del_t_s': DEL_T,
+              'T_sys': T_SYS, 'del_nu_Hz': DEL_NU, 'del_t_s': del_t,
               'tol': args.tol, 'seed': args.seed, 'flagging': flagging,
               'burn': burn,
               'S_start': args.S_start, 'S_start_scale': args.S_start_scale,
@@ -532,6 +556,7 @@ def main():
               'sys_blocks': names,
               'onef': bool(args.onef),
               'onef_prior_K': args.onef_prior if args.onef else None,
+              'onef_deflate': onef_deflate,
               'leakage': bool(args.leakage),
               'leak_rm': args.leak_rm if args.leakage else None,
               'leak_prior_K': args.leak_prior if args.leakage else None,
