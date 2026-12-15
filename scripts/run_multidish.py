@@ -71,6 +71,10 @@ def parse_args():
     p.add_argument('--burn', type=int, default=None)
     p.add_argument('--seed', type=int, default=None)
     p.add_argument('--tol', type=float, default=1e-6)
+    p.add_argument('--fg-block', choices=('summed', 'effective'),
+                   default='summed',
+                   help='exact-mask foreground block from every dish '
+                        '(summed) or from the effective dish')
     p.add_argument('--maxiter', type=int, default=1000,
                    help='lgmres outer iterations per solve')
     p.add_argument('--solve-log-every', type=int, default=0,
@@ -84,6 +88,11 @@ def parse_args():
     p.add_argument('--model-systematic', default='same',
                    help="systematics in the MODEL: 'same' as the mock, "
                         "'none', or a comma-separated list")
+    p.add_argument('--shared-systematic', default='none',
+                   help="systematics modelled ONCE for the whole array (one "
+                        "set of amplitudes in every dish): 'none' or a "
+                        "comma-separated list, e.g. atmosphere. Not also in "
+                        "--model-systematic")
     p.add_argument('--fg-dense-modes', type=int, default=3)
     p.add_argument('--beam-threshold', type=float, default=1e-3)
     p.add_argument('--save-x-every', type=int, default=0)
@@ -153,6 +162,13 @@ def main():
     model_names = (names if args.model_systematic == 'same' else
                    None if args.model_systematic == 'none' else
                    _systematic_names(args.model_systematic))
+    shared_names = (None if args.shared_systematic == 'none'
+                    else _systematic_names(args.shared_systematic))
+    if shared_names and model_names:
+        both = set(shared_names) & set(model_names)
+        if both:
+            raise SystemExit(f'{sorted(both)} both shared and per dish: '
+                             f'drop them from --model-systematic')
 
     if args.beam_model == 'dish':
         model_beams = mm.beams
@@ -178,23 +194,30 @@ def main():
         for d in dishes:
             d.sys_basis, d.G = model_systematics(model_names, grid, d.cube,
                                                  evecs)
+        shared = (model_systematics(shared_names, grid, dbar, evecs)
+                  if shared_names else None)
         print(f'model        : joint, {args.beam_model} beams, systematics '
-              f'{model_names}, built in {time.time() - t0:.0f} s')
+              f'{model_names} per dish, {shared_names} shared, built in '
+              f'{time.time() - t0:.0f} s')
         chain = run_multidish_chain(
             dishes, evecs, S, sig_k, idxs, meta['dc_index'], args.n_samples,
             tol=args.tol, seed=args.seed, beam_threshold=args.beam_threshold,
             fg_dense_modes=args.fg_dense_modes, mean_from=burn,
             sample_dir=sample_dir, suffix=suffix,
             save_x_every=args.save_x_every, maxiter=args.maxiter,
-            solve_log_every=args.solve_log_every)
+            solve_log_every=args.solve_log_every,
+            fg_block_mode=args.fg_block, shared=shared)
         n_g = [0 if d.sys_basis is None else d.sys_basis.n_params
                for d in dishes]
     else:
         inv = 1 / mm.noise_var
         beam = mean_beam(model_beams, weights=inv)
-        basis, G = model_systematics(model_names, grid, dbar, evecs)
+        # One map: per-dish and shared blocks are the same thing here.
+        all_names = (list(model_names or []) + list(shared_names or [])
+                     or None)
+        basis, G = model_systematics(all_names, grid, dbar, evecs)
         print(f'model        : averaged map, noise-weighted mean beam, '
-              f'systematics {model_names}')
+              f'systematics {all_names}')
         chain = run_chain(
             dbar, w_bar, evecs, S, sig_k, idxs, meta['dc_index'], N_bar,
             args.n_samples, tol=args.tol, seed=args.seed, sys_basis=basis,
@@ -209,6 +232,7 @@ def main():
     config = dict(meta)
     config.update(
         args=vars(args), mock=mm.config, model_systematic=model_names,
+        shared_systematic=shared_names,
         priors=PRIORS, n_modes=args.n_modes, burn=burn,
         sig_k=sig_k.tolist(), S_start_pk=pk0.tolist(),
         true_pk=true_pk.tolist(), n_g_per_dish=n_g,
@@ -222,6 +246,9 @@ def main():
     np.save(os.path.join(args.out, f'signal_mean{suffix}.npy'),
             chain.signal_mean)
     np.save(os.path.join(args.out, f'fg_mean{suffix}.npy'), chain.fg_mean)
+    if args.fit == 'joint' and chain.h:
+        np.save(os.path.join(args.out, f'h_trace{suffix}.npy'),
+                np.array(chain.h))
     np.save(os.path.join(args.out, f'g_true{suffix}.npy'),
             np.concatenate(mm.g_true) if names else np.zeros(0))
     print(f'\n{args.n_samples} samples in {chain.elapsed:.1f} s '

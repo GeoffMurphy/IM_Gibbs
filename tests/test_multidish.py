@@ -155,3 +155,108 @@ def test_short_chain_runs(withsys):
     assert len(ch.g) == 3 and len(ch.g[0]) == 3
     assert ch.g[0][0].size == bases[0].n_params
 
+
+
+def test_summed_foreground_block_is_the_joint_low_mode_block(plain):
+    """With one channel per beam group the summed block is exact.
+
+    Its ``K`` applied to low-order foreground amplitudes must equal the
+    foreground part of the joint ``A`` (no systematics) minus ``F^-1``.
+    """
+    from imgibbs.multidish import summed_foreground_block
+    evecs = legendre_basis(SHAPE[2], N_MODES)
+    dishes = plain.dishes()
+    stack = DishStack(dishes)
+    lay = _Layout(SHAPE, N_MODES)
+    md = 2
+    blk = summed_foreground_block(dishes, evecs, n_dense=md,
+                                  n_groups=SHAPE[2], blas_threads=1)
+    rng = np.random.default_rng(0)
+    f = np.zeros(lay.f_shape)
+    f[..., :md] = rng.normal(size=lay.f_shape[:2] + (md,))
+    F = np.full(N_MODES, 1e300)                  # F^-1 ~ 0
+    x = lay.pack(np.zeros(lay.rfft_shape, complex), f)
+    _, Af = lay.unpack(multidish_A(x, stack, np.ones(int(np.prod(SHAPE))),
+                                   F, evecs, lay))
+    Kf = (blk.K @ f[..., :md].reshape(-1)).reshape(f[..., :md].shape)
+    assert np.allclose(Kf, Af[..., :md], rtol=1e-8,
+                       atol=1e-10 * np.abs(Af[..., :md]).max())
+
+
+def _shared_stack(withsys, rng):
+    """withsys's dishes with their own systematics and a shared atmosphere."""
+    from imgibbs import atmosphere_basis, mock_grid
+    grid = mock_grid(SHAPE)
+    G = [rng.uniform(1e-5, 1e-3, b.n_params) for b in withsys.sys_bases]
+    dishes = withsys.dishes(sys_bases=withsys.sys_bases, G=G)
+    vb = atmosphere_basis(grid.freqs, SHAPE)
+    H = rng.uniform(0.1, 10, vb.n_params)
+    return dishes, DishStack(dishes, shared=(vb, H)), vb, H
+
+
+def _dense_inverse_noise(dishes, stack, vb, P):
+    """``W - W T P^-1 T^T W`` over the stacked voxels, all amplitudes."""
+    nv = int(np.prod(SHAPE))
+    n = len(dishes)
+    cols_g = []
+    for i, d in enumerate(dishes):
+        for e in np.eye(d.sys_basis.n_params):
+            c = np.zeros(n * nv)
+            c[i * nv:(i + 1) * nv] = np.ravel(d.sys_basis.apply(e))
+            cols_g.append(c)
+    cols_h = [np.tile(np.ravel(vb.apply(e)), n) for e in np.eye(vb.n_params)]
+    T = np.array(cols_g + cols_h).T
+    W = np.concatenate([np.asarray(d.w, float).ravel() / d.N for d in dishes])
+    WT = W[:, None] * T
+    return W, WT
+
+
+def test_shared_block_is_one_woodbury_update(withsys):
+    """Two-step inverse noise == one update over (g, h), with P from
+    coupling_rows; and A x = A0 x - C^T P^-1 (w C) x still holds."""
+    rng = np.random.default_rng(11)
+    dishes, stack, vb, H = _shared_stack(withsys, rng)
+    lay = _Layout(SHAPE, N_MODES)
+    evecs = legendre_basis(SHAPE[2], N_MODES)
+    C, P = coupling_rows(stack, evecs, lay)
+    W, WT = _dense_inverse_noise(dishes, stack, vb, P)
+    y = rng.normal(size=(len(dishes), int(np.prod(SHAPE))))
+    dense = W * y.ravel() - WT @ np.linalg.solve(P, WT.T @ y.ravel())
+    got = stack.weight(y).ravel()
+    assert np.allclose(got, dense, rtol=1e-8, atol=1e-10 * np.abs(dense).max())
+
+    bare = DishStack(withsys.dishes())
+    S = _S(lay, rng)
+    F = rng.uniform(0.1, 10, N_MODES)
+    x = rng.normal(size=lay.total)
+    wa = rfft_adjoint_weight(lay.rfft_shape, lay.f_len)
+    A = multidish_A(x, stack, S, F, evecs, lay)
+    A0 = multidish_A(x, bare, S, F, evecs, lay)
+    rhs = A0 - C.T @ np.linalg.solve(P, (C * wa) @ x)
+    assert np.allclose(A, rhs, rtol=1e-8, atol=1e-10 * np.abs(A).max())
+
+
+def test_shared_block_draws_and_data(withsys, monkeypatch):
+    """With the normal draws zeroed: weighted data is ``N''^-1 d`` and the
+    (h, g) draw is the joint posterior mean."""
+    rng = np.random.default_rng(12)
+    dishes, stack, vb, H = _shared_stack(withsys, rng)
+    lay = _Layout(SHAPE, N_MODES)
+    evecs = legendre_basis(SHAPE[2], N_MODES)
+    _, P = coupling_rows(stack, evecs, lay)
+    W, WT = _dense_inverse_noise(dishes, stack, vb, P)
+    n, nv = len(dishes), int(np.prod(SHAPE))
+    d = np.array([dd.cube.ravel() for dd in dishes])
+    z = stack.weighted_data(np.zeros((n, nv)),
+                            [np.zeros(dd.sys_basis.n_params) for dd in dishes],
+                            np.zeros(vb.n_params))
+    assert np.allclose(z, stack.weight(d), rtol=1e-8,
+                       atol=1e-10 * np.abs(z).max())
+
+    monkeypatch.setattr(np.random, 'normal',
+                        lambda size=None, **k: np.zeros(size))
+    r = rng.normal(size=(n, nv)) * 1e-3
+    h, gs = stack.draw_systematics(r)
+    joint = np.linalg.solve(P, WT.T @ r.ravel())
+    assert np.allclose(np.concatenate(gs + [h]), joint, rtol=1e-6,
+                       atol=1e-9 * np.abs(joint).max())

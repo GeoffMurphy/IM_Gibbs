@@ -98,9 +98,21 @@ class DishStack:
     ``weight`` applies each dish's (marginal) inverse noise; ``backward`` is
     the adjoint of ``forward``, summing over dishes. ``normal`` is the three
     in turn: ``sum_i B_i N'_i^-1 B_i``.
+
+    ``shared=(basis, H)`` adds a systematic block common to every dish:
+    one set of amplitudes ``h`` (prior variance ``H``) with the same
+    templates ``V`` in every dish, masked by each dish's weights. It is
+    integrated out too, by a second Woodbury step across dishes on top of
+    each dish's own ``N'_i``::
+
+        N''^-1 = N'^-1 - Z^T Q^-1 Z,   Z_i = V^T N'_i^-1,
+        Q = H^-1 + sum_i V^T N'_i^-1 V
+
+    so the inverse noise no longer separates by dish, but stays a rank
+    ``n_h`` update of one that does.
     """
 
-    def __init__(self, dishes):
+    def __init__(self, dishes, shared=None):
         self.dishes = list(dishes)
         if not self.dishes:
             raise ValueError('no dishes')
@@ -115,6 +127,18 @@ class DishStack:
             Wi = np.asarray(d.w, dtype=float).ravel() / d.N
             self.noise.append(Wi if d.sys_basis is None
                               else MarginalNoise(Wi, d.sys_basis, d.G))
+        self.shared = None
+        if shared is not None and shared[0] is not None:
+            basis, H = shared
+            H = np.asarray(H, float).ravel()
+            eye = np.eye(basis.n_params)
+            V = np.array([np.ravel(basis.apply(e)) for e in eye])
+            # Z[i] rows: N'_i^-1 V e_k; Q = H^-1 + sum_i V^T N'_i^-1 V.
+            Z = np.array([[op * v for v in V] for op in self.noise])
+            Q = np.diag(1 / H) + np.einsum('kv,ilv->kl', V, Z)
+            Q = 0.5 * (Q + Q.T)
+            self.shared = dict(basis=basis, H=H, V=V, Z=Z, Q=Q,
+                               chol=np.linalg.cholesky(Q))
 
     def forward(self, sky):
         """Unbeamed cube -> ``(n, Nvox)`` beamed, one row per dish."""
@@ -131,20 +155,65 @@ class DishStack:
         return _fft.irfftn(acc, s=(nx, ny), axes=(0, 1)).ravel()
 
     def weight(self, y):
-        return np.array([op * yi for op, yi in zip(self.noise, y)])
+        out = np.array([op * yi for op, yi in zip(self.noise, y)])
+        if self.shared is not None:
+            sh = self.shared
+            a = np.einsum('ikv,iv->k', sh['Z'], y)
+            out -= np.einsum('ikv,k->iv', sh['Z'], np.linalg.solve(sh['Q'], a))
+        return out
 
     def normal(self, sky):
         return self.backward(self.weight(self.forward(sky)))
 
-    def weighted_data(self, wd, wg):
-        """Each dish's ``N'^-1 d`` plus a draw of covariance ``N'^-1``."""
+    def weighted_data(self, wd, wg, wh=None):
+        """Each dish's ``N''^-1 d`` plus a draw of covariance ``N''^-1``.
+
+        ``wh`` (standard normal, one per shared amplitude) is needed when
+        there is a shared block: with ``z`` the per-dish result, the shared
+        step returns ``z - Z^T Q^-1 (V^T z - H^-1/2 wh)``, whose mean is
+        ``N''^-1 d`` and covariance ``N'^-1 - Z^T Q^-1 Z = N''^-1``, as in
+        :meth:`imgibbs.MarginalNoise.weighted_data`.
+        """
         out = []
         for d, op, wdi, wgi in zip(self.dishes, self.noise, wd, wg):
             if isinstance(op, MarginalNoise):
                 out.append(op.weighted_data(d.cube, wdi, wgi))
             else:
                 out.append(op * d.cube.ravel() + np.sqrt(op) * wdi)
-        return np.array(out)
+        out = np.array(out)
+        if self.shared is not None:
+            sh = self.shared
+            v = (np.einsum('kv,iv->k', sh['V'], out)
+                 - np.asarray(wh).ravel() / np.sqrt(sh['H']))
+            out -= np.einsum('ikv,k->iv', sh['Z'], np.linalg.solve(sh['Q'], v))
+        return out
+
+    def draw_systematics(self, resid):
+        """``h`` and every ``g_i`` given ``s, f, d``, exactly.
+
+        ``resid`` is ``(n, Nvox)``: each dish's data minus its beamed sky
+        model. ``h`` is drawn from its marginal (``g_i`` integrated out),
+        ``N(Q^-1 sum_i Z_i r_i, Q^-1)``, then each ``g_i`` from its
+        conditional given ``h``. Returns ``(h, [g_i])``; ``h`` is ``None``
+        without a shared block.
+        """
+        h = None
+        resid = np.array(resid, dtype=float)
+        if self.shared is not None:
+            sh = self.shared
+            mean = np.linalg.solve(sh['Q'], np.einsum('ikv,iv->k', sh['Z'],
+                                                      resid))
+            h = mean + np.linalg.solve(sh['chol'].T, np.random.normal(
+                size=len(sh['H'])))
+            resid = resid - (h @ sh['V'])[None]
+        gs = []
+        for op, r in zip(self.noise, resid):
+            if isinstance(op, MarginalNoise):
+                gs.append(op.draw(r, np.random.normal(size=op.basis.n_params)
+                                  ).ravel())
+            else:
+                gs.append(np.zeros(0))
+        return h, gs
 
     def effective(self):
         """One-dish stand-ins for the preconditioner.
@@ -283,33 +352,97 @@ class BatchedPreconditioner:
         return out[0] if single else out
 
 
+def summed_foreground_block(dishes, evecs, n_dense=3, n_groups=5,
+                            blas_threads=None):
+    """The exact-mask foreground block of the joint system.
+
+    The low-order foreground block of ``A`` is a sum over dishes,
+    ``F^-1 + sum_i N_i^-1 Uf^T B_i W_i B_i Uf``, and
+    :class:`imgibbs.MaskedForegroundBlock` keeps its data part (``K``) apart
+    from ``F``; so this builds one dish's block at a time and adds the
+    ``K``s. Exact in each dish's mask, beam and noise, where an "effective
+    dish" (noise-weighted mean beam and mask) is not: the smooth templates
+    that the beamed foregrounds almost reproduce make the Woodbury
+    correction of the preconditioner a small difference of large terms, and
+    the effective dish's error in it stalled the solve (docs/STATUS.md,
+    2026-12-15).
+
+    Cost per dish ~ that of one single-dish block (~70 s on the full grid
+    with one BLAS thread); the products are large, so BLAS is given
+    ``blas_threads`` (default: every core the FFTs may use) while building,
+    whatever the process-wide setting.
+    """
+    from threadpoolctl import threadpool_limits
+    n = blas_threads or max(1, _fft.WORKERS)
+    block = None
+    with threadpool_limits(limits=n, user_api='blas'):
+        for d in dishes:
+            b = MaskedForegroundBlock(d.beam, d.w, evecs, 1.0 / d.N,
+                                      n_dense=n_dense, n_groups=n_groups)
+            if block is None:
+                block = b
+            else:
+                block.K += b.K
+            del b
+            gc.collect()
+    # N_inv only scales K at construction; record the sum for reference.
+    block.N_inv = float(sum(1.0 / d.N for d in dishes))
+    return block
+
+
 def coupling_rows(stack, evecs, lay):
     """Rows ``[Us Uf]^T B_i W_i Ug_i e_k`` for every dish's amplitudes.
 
     The Woodbury correction for the marginalised ``g`` needs them; they do
     not depend on ``S`` or ``F``, so they are formed once. Returns
     ``(C, P)``: ``C`` stacked over dishes and ``P`` block diagonal.
+    With a shared block its rows ``sum_i [Us Uf]^T B_i W_i V e_k`` follow,
+    and ``P`` is the joint precision of all the amplitudes, ``(g, h)``:
+    the dishes' blocks, ``H^-1 + sum_i V^T W_i V`` and the cross terms
+    ``U_i^T W_i V``. The two-step inverse noise of :class:`DishStack` is the
+    same operator written as one Woodbury update.
     """
-    rows, blocks = [], []
+    rows, blocks, cross = [], [], []
     nx, ny, nz = lay.shape
+    sh = stack.shared
+
+    def beamed_rows(i, WX):
+        rk = _fft.rfftn(WX.reshape((-1,) + lay.shape), axes=(1, 2))
+        bt = _fft.irfftn(rk * stack.transfer[i][None], s=(nx, ny),
+                         axes=(1, 2))
+        return [lay.pack(Us(c, True), Uf(evecs, c, True)) for c in bt]
+
     for i, op in enumerate(stack.noise):
         if not isinstance(op, MarginalNoise):
             continue
-        WU = op.WU.reshape((-1,) + lay.shape)
-        rk = _fft.rfftn(WU, axes=(1, 2))
-        bt = _fft.irfftn(rk * stack.transfer[i][None], s=(nx, ny),
-                         axes=(1, 2))
-        for cube in bt:
-            rows.append(lay.pack(Us(cube, True), Uf(evecs, cube, True)))
+        rows += beamed_rows(i, op.WU)
         blocks.append(op.P)
+        if sh is not None:
+            cross.append(op.WU @ sh['V'].T)           # U_i^T W_i V
+    if sh is not None:
+        # Shared amplitudes: rows summed over dishes, P_hh with plain W.
+        hrows = 0
+        Phh = np.diag(1 / sh['H'])
+        for i, d in enumerate(stack.dishes):
+            Wi = np.asarray(d.w, float).ravel() / d.N
+            WV = Wi[None] * sh['V']
+            hrows = hrows + np.array(beamed_rows(i, WV))
+            Phh = Phh + WV @ sh['V'].T
+        rows += list(hrows)
     if not rows:
         return None, None
     n = sum(len(b) for b in blocks)
-    P = np.zeros((n, n))
+    nh = 0 if sh is None else len(sh['H'])
+    P = np.zeros((n + nh, n + nh))
     o = 0
-    for b in blocks:
+    for k, b in enumerate(blocks):
         P[o:o + len(b), o:o + len(b)] = b
+        if sh is not None:
+            P[o:o + len(b), n:] = cross[k]
+            P[n:, o:o + len(b)] = cross[k].T
         o += len(b)
+    if sh is not None:
+        P[n:, n:] = 0.5 * (Phh + Phh.T)
     return np.array(rows), P
 
 
@@ -403,6 +536,7 @@ class MultiChain:
     elapsed: float
     visible_modes: list = None
     fg_refreshes: list = field(default_factory=list)
+    h: list = field(default_factory=list)
 
 
 def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
@@ -410,7 +544,8 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
                         beam_threshold=1e-3, fg_dense_modes=3,
                         fg_beam_groups=5, fg_refresh=20, mean_from=0,
                         sample_dir=None, suffix='', save_x_every=0,
-                        maxiter=1000, solve_log_every=0, progress=True,
+                        maxiter=1000, solve_log_every=0,
+                        fg_block_mode='summed', shared=None, progress=True,
                         log=print):
     """Run one Gibbs chain on several dishes jointly.
 
@@ -422,13 +557,23 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
     ``g_trace{i}`` holding one row per dish (``dish_g_slices`` in the run
     config says which entries belong to which dish when their bases differ).
 
+    ``shared=(basis, H)`` adds a systematic block common to every dish (one
+    set of amplitudes, marginalised in the solve and drawn after it; see
+    :class:`DishStack`), traced as ``h_trace{i}``.
+
+    ``fg_block_mode='summed'`` builds the exact-mask foreground block from
+    every dish's own beam, mask and noise (:func:`summed_foreground_block`);
+    ``'effective'`` builds it once for the noise-weighted "effective dish",
+    which is cheaper but, with per-dish flags and beams, wrong enough that
+    smooth wide-prior templates (ground spill, atmosphere) stall the solve.
+
     ``maxiter`` caps lgmres's outer iterations per solve. With
     ``solve_log_every`` > 0 the true relative residual is logged every that
     many outer iterations (one extra matvec each), to diagnose a slow solve.
     """
     if seed is not None:
         np.random.seed(seed)
-    stack = DishStack(dishes)
+    stack = DishStack(dishes, shared=shared)
     shape = stack.shape
     n_modes = evecs.shape[0]
     lay = _Layout(shape, n_modes)
@@ -462,6 +607,9 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
     n_g = [0 if d.sys_basis is None else d.sys_basis.n_params for d in dishes]
     log(f'dishes       : {stack.n}, systematic amplitudes per dish '
         f'{sorted(set(n_g))}, {sum(n_g)} in all (marginalised)')
+    if stack.shared is not None:
+        log(f'shared       : {len(stack.shared["H"])} amplitudes common to '
+            f'every dish (marginalised)')
 
     A_calls = [0]
 
@@ -476,11 +624,15 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
     fg_block = None
     if fg_dense_modes > 0:
         t0 = time.time()
-        fg_block = MaskedForegroundBlock(beam_eff, w_eff, evecs, N_inv_eff,
-                                         n_dense=fg_dense_modes,
-                                         n_groups=fg_beam_groups)
+        if fg_block_mode == 'summed':
+            fg_block = summed_foreground_block(dishes, evecs, fg_dense_modes,
+                                               fg_beam_groups)
+        else:
+            fg_block = MaskedForegroundBlock(beam_eff, w_eff, evecs,
+                                             N_inv_eff, n_dense=fg_dense_modes,
+                                             n_groups=fg_beam_groups)
         fg_block.factor(_diag(F))
-        log(f'fg precond   : exact-mask block (effective dish), '
+        log(f'fg precond   : exact-mask block ({fg_block_mode}), '
             f'{fg_block.n_dense} modes, built in {time.time() - t0:.0f} s')
 
     t0 = time.time()
@@ -497,6 +649,7 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
 
     precond = preconditioner()
     pk_trace, F_trace, g_trace, matvecs, fg_refreshes = [], [], [], [], []
+    h_trace = []
     signal_sum, fg_sum, n_mean = np.zeros(shape), np.zeros(shape), 0
     fg_baseline, since_refresh = None, 0
 
@@ -512,7 +665,9 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
         wf = np.random.normal(size=lay.f_shape)
         wd = np.random.normal(size=(stack.n, int(np.prod(shape))))
         wg = [np.random.normal(size=k) for k in n_g]
-        z = stack.weighted_data(wd, wg)
+        wh = (None if stack.shared is None
+              else np.random.normal(size=len(stack.shared['H'])))
+        z = stack.weighted_data(wd, wg, wh)
         b = multidish_b(stack, S, _diag(F), evecs, lay, ws, wf, z)
 
         M = LinearOperator((lay.total, lay.total), matvec=precond)
@@ -542,16 +697,13 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
             fg_sum += Uf(evecs, f, False).reshape(shape)
             n_mean += 1
 
-        # g_i | s, f, d_i, dish by dish.
+        # h, then g_i | h, s, f, d_i, dish by dish.
         beamed = stack.forward(sky)
-        g_now = []
-        for d, op, bi in zip(dishes, stack.noise, beamed):
-            if isinstance(op, MarginalNoise):
-                g_now.append(op.draw(d.cube.ravel() - bi,
-                                     np.random.normal(size=op.basis.n_params)
-                                     ).ravel())
-            else:
-                g_now.append(np.zeros(0))
+        resid = np.array([d.cube.ravel() for d in dishes]) - beamed
+        h_now, g_now = stack.draw_systematics(resid)
+        if h_now is not None:
+            h_trace.append(h_now)
+            save('h_trace', rr, h_now)
         g_trace.append(g_now)
         if any(len(g) for g in g_now):
             save('g_trace', rr, np.concatenate(g_now))
@@ -583,7 +735,7 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
                       signal_mean=signal_sum / max(n_mean, 1),
                       fg_mean=fg_sum / max(n_mean, 1), mean_from=mean_from,
                       elapsed=time.time() - start, visible_modes=kept,
-                      fg_refreshes=fg_refreshes)
+                      fg_refreshes=fg_refreshes, h=h_trace)
 
 
 def _diag(F):
