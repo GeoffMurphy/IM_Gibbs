@@ -251,7 +251,8 @@ def systematic_cube(name, grid, seed=None, sky=None, **kwargs):
         cube, truth = groundspill_cube(freqs, shape, ripple_rms=p['rms'],
                                        spill_level=p['spill_level'],
                                        period=p['period'],
-                                       gradient=p['gradient'], rng=rng)
+                                       gradient=p['gradient'],
+                                       phase=p.get('phase', 0.0), rng=rng)
         return cube, truth['basis'], truth['g_true']
     if name == 'onef':
         basis, prior_var = onef_basis(freqs, shape, alpha=p['alpha'],

@@ -30,6 +30,7 @@ from .covariance import (
     foreground_covariance_sampler as FCS,
     signal_covariance_sampler as SCS,
 )
+from . import _fft
 from .kbins import bin_it
 from .linear_system import (
     MarginalNoise, MaskedForegroundBlock, Uf, Us, construct_A, construct_b,
@@ -296,7 +297,7 @@ def run_chain(data_cube, w, evecs, S, sig_k, idxs, dc_index, N, n_samples,
 
         # Omega draws: these turn the solve from a MAP estimate into a
         # posterior sample. Zero them for the MAP/Wiener-filter solution.
-        ws = np.fft.rfftn(np.random.normal(size=shape), norm='ortho').flatten()
+        ws = _fft.rfftn(np.random.normal(size=shape), norm="ortho").flatten()
         wf = np.random.normal(size=f_shape)
         wd = np.random.normal(size=shape).flatten()
         wg = (None if sys_basis is None
@@ -332,7 +333,7 @@ def run_chain(data_cube, w, evecs, S, sig_k, idxs, dc_index, N, n_samples,
                 sky = beam.apply(sky)
             g_draw = marg.draw(data_cube.flatten() - sky,
                                np.random.normal(size=sys_basis.n_params))
-        s = np.fft.fftn(s - np.mean(s), norm='ortho')
+        s = _fft.fftn(s - np.mean(s), norm="ortho")
 
         binned_s, k_bins = bin_it(s, sig_k, idxs_S)
         if fix_S:

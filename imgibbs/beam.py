@@ -41,7 +41,7 @@ convolved with a peak-normalised beam follows.
 from __future__ import annotations
 
 import numpy as np
-import numpy.fft as fft
+from . import _fft as fft
 
 from .grid import PIX_DEG
 
@@ -153,13 +153,27 @@ def gaussian_beam(freqs, shape, fwhm_ref, nu_ref, index=1.0,
     -------
     Beam
     """
-    nx, ny, nz = (int(n) for n in shape)
     freqs = np.asarray(freqs, dtype=float)
-    if freqs.shape != (nz,):
-        raise ValueError(f'{freqs.size} frequencies for {nz} channels')
+    if freqs.shape != (int(shape[2]),):
+        raise ValueError(f'{freqs.size} frequencies for {shape[2]} channels')
+    return gaussian_beam_fwhm(beam_fwhm(freqs, fwhm_ref, nu_ref, index),
+                              shape, pix_deg=pix_deg)
+
+
+def gaussian_beam_fwhm(fwhm_deg, shape, pix_deg=PIX_DEG):
+    """A circular Gaussian beam with a given FWHM in each channel, degrees.
+
+    :func:`gaussian_beam` with the width law left to the caller -- e.g. a
+    per-dish width offset and a standing-wave ripple in the width, as
+    :func:`imgibbs.multidish.dish_beams` makes.
+    """
+    nx, ny, nz = (int(n) for n in shape)
+    fwhm_deg = np.asarray(fwhm_deg, dtype=float)
+    if fwhm_deg.shape != (nz,):
+        raise ValueError(f'{fwhm_deg.size} widths for {nz} channels')
     px, py = np.broadcast_to(np.asarray(pix_deg, dtype=float), (2,))
 
-    sigma_deg = beam_fwhm(freqs, fwhm_ref, nu_ref, index) / FWHM_TO_SIGMA
+    sigma_deg = fwhm_deg / FWHM_TO_SIGMA
     # Angular wavenumbers in rad/deg on the rfftn(axes=(0, 1)) half-plane.
     kx = 2 * np.pi * fft.fftfreq(nx, d=px)
     ky = 2 * np.pi * fft.rfftfreq(ny, d=py)

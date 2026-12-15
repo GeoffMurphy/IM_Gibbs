@@ -4,7 +4,8 @@ The working record for this repository: what the current configuration is, why
 it is that way, and what is still wrong with it. Read this before trusting a
 number out of here.
 
-Last substantive update: 2026-12-15 (atmosphere and multiplicative gain blocks).
+Last substantive update: 2026-12-15 (multi-dish joint fit; atmosphere and
+multiplicative gain blocks).
 
 > **Since 2026-11-05 nothing here reads observational data.** Every notebook,
 > script and test runs on mocks built by `imgibbs.mock` — FastBox H I and
@@ -1679,6 +1680,72 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 ---
 
 ## Changelog
+
+### 2026-12-15 — multi-dish joint fit (branch `multidish`)
+
+`imgibbs.multidish` fits several dishes at once: one H I sky `s` and one
+foreground `f`, seen through each dish's own beam, mask, noise level and
+systematics, `d_i = w_i (B_i (Us s + Uf f) + Ug g_i) + n_i`. Each dish's
+`g_i` is integrated out (`MarginalNoise`, per dish), so the solve is for
+`(s, f)` only and its size does not grow with the number of dishes; the
+normal operator is `sum_i B_i N'_i^-1 B_i`. `g_i` is drawn dish by dish
+after the solve, and `S`, `F` exactly as in `run_chain`. The preconditioner
+is built on an "effective dish" (noise-weighted `sum B_i^2 / N_i`) plus the
+stacked Woodbury rows of every dish. `scripts/run_multidish.py` runs it on a
+multi-dish mock (`make_multidish_mock`: per-dish beam width and ripple
+phase/amplitude, per-dish noise level, channel and scan-row flags, and each
+systematic a mix of an array-common and a per-dish part, `COMMON_FRAC`), or
+the same mock as one averaged map through `run_chain` (`--fit average`).
+`scripts/submit_multidish.sh` is the Slurm array; `multidish_summary.py`
+reads it back.
+
+**Exact check** (`tests/test_multidish.py`): with identical dishes the
+joint `A` and `b` equal `construct_A` / `construct_b` for the noise-weighted
+mean map, to machine precision; a one-dish joint chain reproduces
+`run_chain` on the full grid (same F, same matvec counts).
+
+**Threads.** FFTs now go through `imgibbs._fft` (scipy.fft with
+`workers`, from `IMGIBBS_FFT_WORKERS` or `SLURM_CPUS_PER_TASK`); 3.7x on a
+full-grid `rfftn` with 8 workers. And **BLAS must get one thread**: with
+OpenBLAS at 12 threads lgmres's small vector operations ran ~50x slower
+than at 1 (oversubscription), which is what made the first 4-dish run
+look hung. `submit_multidish.sh` sets `OPENBLAS/OMP/MKL_NUM_THREADS=1`; the
+older submit scripts set nothing, so earlier Ilifu runs may have paid this.
+
+**What does NOT work yet: atmosphere and smooth ground spill, per dish.**
+On the full grid with 4 dishes (each block injected and modelled alone):
+1/f, leakage, gain 40-55 matvecs per solve, atmosphere 94, ground spill
+(with its 10 K smooth template) 1240. In combination the solve stalls:
+atmosphere + 1/f at a relative residual of 1e-4, atmosphere + ground spill
+at 1e-3, ground spill + gain near 2e-6; any pair of 1/f, leakage, gain
+converges. The operator is accurate to 1e-13 and `P` is well conditioned
+(7.7e5); the stall is the Woodbury correction `K = P - (w C) M1 C^T`,
+which for a template the beamed foregrounds almost reproduce is the small
+difference of two ~1e10 terms, so the approximate `M1` gets it wrong.
+
+The single-dish cure for that (finding 9: project `B Uf` out of the
+template, `beam_project`) does make these converge -- but with several
+dishes it is NOT a reparametrisation. `f` is shared and each dish has its
+own beam and amplitudes, so dish `i` would need `f - c_i g_i`: the
+projection hands every dish foreground freedom of its own. On the mock the
+first sample's foreground variance then came out at ~1e10 against ~5e3
+(ground spill alone: 7e9 projected, 4e4 not), and F ran away. It was taken
+out again. Restricting the projection to the low Legendre modes or to where
+the beam passes > 0.3 did not help.
+
+What this points to: the atmosphere and the smooth spill are large (~3 K,
+0.5 K), unbeamed, smooth in frequency and mostly COMMON to the array, and
+modelling them per dish with wide priors is what is ill-posed. The next
+step is array-common blocks (one set of amplitudes shared by every dish,
+per-dish parts only for what really differs), not more preconditioning.
+
+**Cost** (laptop, 12 cores, BLAS 1 thread, FFT 12 workers; 1/f, leakage and
+gain injected and modelled, 6 Legendre modes, 12 k-bins; 6 samples each):
+4 dishes ~25 s/sample, 8 dishes 33.5 s/sample (49-87 matvecs per solve,
+median 62). Roughly 17 s + 2 s per dish, so ~50 s at 16 dishes: 3000
+samples in ~42 h, inside the 72 h array limit. The exact-mask foreground
+block takes ~70 s to build once. F stayed sane in both (mode 0 4e3 -> 9e3
+over six samples, as in a one-dish chain).
 
 ### 2026-12-15 — atmosphere and multiplicative gain blocks
 

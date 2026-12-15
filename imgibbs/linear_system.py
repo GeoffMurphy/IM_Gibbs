@@ -46,7 +46,7 @@ the beam is a separate code path, not a multiplication by one. See
 """
 
 import numpy as np
-import numpy.fft as fft
+from . import _fft as fft
 
 
 def construct_Uf(n_modes, shape, freqs):
