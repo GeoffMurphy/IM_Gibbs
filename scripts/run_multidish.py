@@ -55,7 +55,7 @@ from imgibbs.mock import (                                     # noqa: E402
     DEL_T, MOCK_SHAPE, _systematic_names, binned_power, expected_hi_power,
 )
 from imgibbs.multidish import (                                # noqa: E402
-    COMMON_FRAC, PRIORS, average_dishes, make_multidish_mock, mean_beam,
+    COMMON_FRAC, MODEL_BLOCKS, PRIORS, SPILL_SCATTER, average_dishes, make_multidish_mock, mean_beam,
     model_systematics, run_multidish_chain,
 )
 from imgibbs.sampler import legendre_basis, signal_prior      # noqa: E402
@@ -91,8 +91,17 @@ def parse_args():
     p.add_argument('--shared-systematic', default='none',
                    help="systematics modelled ONCE for the whole array (one "
                         "set of amplitudes in every dish): 'none' or a "
-                        "comma-separated list, e.g. atmosphere. Not also in "
-                        "--model-systematic")
+                        "comma-separated list, e.g. gs_smooth. May also be in "
+                        "--model-systematic, as common + per-dish parts")
+    p.add_argument('--prior', action='append', default=[],
+                   metavar='NAME=STD',
+                   help='per-dish prior std for a model block, overriding '
+                        'PRIORS (repeatable; gs_smooth in K, gain '
+                        'fractional)')
+    p.add_argument('--shared-prior', action='append', default=[],
+                   metavar='NAME=STD', help='the same for the shared blocks')
+    p.add_argument('--spill-scatter', type=float, default=SPILL_SCATTER,
+                   help="std of each dish's own smooth spill, K")
     p.add_argument('--fg-dense-modes', type=int, default=3)
     p.add_argument('--beam-threshold', type=float, default=1e-3)
     p.add_argument('--save-x-every', type=int, default=0)
@@ -127,6 +136,27 @@ def parse_args():
     return p.parse_args()
 
 
+def _model_names(spec):
+    """Model block names: the mock's systematics plus gs_ripple, gs_smooth."""
+    names = [n for n in spec.split(',') if n]
+    bad = [n for n in names if n not in MODEL_BLOCKS]
+    if bad:
+        raise SystemExit(f'unknown model block {bad}; choose from '
+                         f'{sorted(MODEL_BLOCKS)}')
+    return names or None
+
+
+def _priors(items):
+    out = {}
+    for item in items:
+        k, v = item.split('=')
+        if k not in PRIORS:
+            raise SystemExit(f'no prior called {k!r}; choose from '
+                             f'{sorted(PRIORS)}')
+        out[k] = float(v)
+    return out
+
+
 def main():
     args = parse_args()
     if args.fft_workers:
@@ -149,6 +179,7 @@ def main():
         del_t=args.mock_del_t, width_scatter=args.width_scatter,
         ripple_scatter=args.ripple_scatter, channel_frac=args.channel_frac,
         drop_rows=args.drop_rows, drop_frac=args.drop_frac,
+        spill_scatter=args.spill_scatter,
         identical=args.mock_identical)
     print(mm.summary())
     print(f'mock built   : {time.time() - t0:.0f} s; FFT workers '
@@ -161,14 +192,18 @@ def main():
     evecs = legendre_basis(shape[2], args.n_modes)
     model_names = (names if args.model_systematic == 'same' else
                    None if args.model_systematic == 'none' else
-                   _systematic_names(args.model_systematic))
+                   _model_names(args.model_systematic))
     shared_names = (None if args.shared_systematic == 'none'
-                    else _systematic_names(args.shared_systematic))
+                    else _model_names(args.shared_systematic))
+    dish_priors = _priors(args.prior)
+    shared_priors = _priors(args.shared_prior)
     if shared_names and model_names:
         both = set(shared_names) & set(model_names)
         if both:
-            raise SystemExit(f'{sorted(both)} both shared and per dish: '
-                             f'drop them from --model-systematic')
+            # Common part + per-dish deviations: the priors split them.
+            print(f'note         : {sorted(both)} both shared and per dish '
+                  f'(array-common part plus each dish\'s deviation; give '
+                  f'the per-dish block a tighter --prior)')
 
     if args.beam_model == 'dish':
         model_beams = mm.beams
@@ -193,8 +228,9 @@ def main():
     if args.fit == 'joint':
         for d in dishes:
             d.sys_basis, d.G = model_systematics(model_names, grid, d.cube,
-                                                 evecs)
-        shared = (model_systematics(shared_names, grid, dbar, evecs)
+                                                 evecs, priors=dish_priors)
+        shared = (model_systematics(shared_names, grid, dbar, evecs,
+                                    priors=shared_priors)
                   if shared_names else None)
         print(f'model        : joint, {args.beam_model} beams, systematics '
               f'{model_names} per dish, {shared_names} shared, built in '
@@ -213,7 +249,8 @@ def main():
         inv = 1 / mm.noise_var
         beam = mean_beam(model_beams, weights=inv)
         # One map: per-dish and shared blocks are the same thing here.
-        all_names = (list(model_names or []) + list(shared_names or [])
+        all_names = (list(dict.fromkeys(list(model_names or [])
+                                        + list(shared_names or [])))
                      or None)
         basis, G = model_systematics(all_names, grid, dbar, evecs)
         print(f'model        : averaged map, noise-weighted mean beam, '
@@ -233,7 +270,9 @@ def main():
     config.update(
         args=vars(args), mock=mm.config, model_systematic=model_names,
         shared_systematic=shared_names,
-        priors=PRIORS, n_modes=args.n_modes, burn=burn,
+        priors={**PRIORS, **dish_priors},
+        shared_priors={**PRIORS, **shared_priors},
+        n_modes=args.n_modes, burn=burn,
         sig_k=sig_k.tolist(), S_start_pk=pk0.tolist(),
         true_pk=true_pk.tolist(), n_g_per_dish=n_g,
         dish_g_slices=np.cumsum([0] + n_g).tolist(),

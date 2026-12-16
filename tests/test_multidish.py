@@ -260,3 +260,25 @@ def test_shared_block_draws_and_data(withsys, monkeypatch):
     joint = np.linalg.solve(P, WT.T @ r.ravel())
     assert np.allclose(np.concatenate(gs + [h]), joint, rtol=1e-6,
                        atol=1e-9 * np.abs(joint).max())
+
+
+def test_spill_split_spans_the_injected_ground_spill():
+    """Each dish's ground spill lies in gs_ripple + gs_smooth, and the
+    dishes' smooth spills differ by about ``spill_scatter``."""
+    from imgibbs import mock_grid
+    grid = mock_grid(SHAPE)
+    evecs = legendre_basis(SHAPE[2], N_MODES)
+    m = make_multidish_mock(3, SHAPE, seed=8, systematic='groundspill',
+                            spill_scatter=0.03)
+    basis, _ = model_systematics(['gs_ripple', 'gs_smooth'], grid,
+                                 m.cubes[0], evecs)
+    T = np.array([np.ravel(basis.apply(e))
+                  for e in np.eye(basis.n_params)]).T
+    smooth = []
+    for sys_i in m.systematics:
+        coef, *_ = np.linalg.lstsq(T, sys_i.ravel(), rcond=None)
+        resid = sys_i.ravel() - T @ coef
+        assert np.abs(resid).max() < 1e-10 * np.abs(sys_i).max()
+        smooth.append(sys_i)
+    diff = np.std(smooth[0] - smooth[1])
+    assert 0.01 < diff < 0.2

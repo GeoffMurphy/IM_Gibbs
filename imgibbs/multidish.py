@@ -57,7 +57,8 @@ from .mock import (
 )
 from .sampler import signal_prior
 from .systematics import (
-    CompositeBasis, atmosphere_basis, gain_basis, gain_reference,
+    CompositeBasis, SystematicBasis, atmosphere_basis, groundspill_cube,
+    spectral_templates, gain_basis, gain_reference,
     groundspill_basis, leakage_basis, onef_basis,
 )
 
@@ -473,6 +474,12 @@ def woodbury(M1, C, P, adjoint_weight):
 PRIORS = dict(groundspill=1e-2, gs_smooth=10.0, onef=1e-2, leakage=1e-2,
               atmosphere=10.0, gain=1e-2)
 
+#: Blocks :func:`model_systematics` knows: the mock's systematics, and ground
+#: spill split into its ripple (``gs_ripple``, prior ``groundspill``) and its
+#: smooth part (``gs_smooth``) so the two can be per dish and shared.
+MODEL_BLOCKS = ('groundspill', 'gs_ripple', 'gs_smooth', 'onef', 'leakage',
+                'atmosphere', 'gain')
+
 
 def model_systematics(names, grid, cube, evecs, priors=None):
     """One dish's systematic model under a beam, as ``run_gibbs.py`` builds it.
@@ -496,7 +503,17 @@ def model_systematics(names, grid, cube, evecs, priors=None):
     shape, freqs = grid.shape, grid.freqs
     parts, G = [], []
     for name in names:
-        if name == 'groundspill':
+        if name == 'gs_ripple':
+            b = groundspill_basis(freqs, shape, include_smooth=False)
+            g = np.full(b.n_params, pr['groundspill'] ** 2)
+        elif name == 'gs_smooth':
+            rb = groundspill_basis(freqs, shape, include_smooth=False)
+            b = SystematicBasis(
+                spatial=rb.spatial, shape=rb.shape,
+                spectral=spectral_templates(freqs, n_harmonics=0,
+                                            include_smooth=True))
+            g = np.full(b.n_params, pr['gs_smooth'] ** 2)
+        elif name == 'groundspill':
             b = groundspill_basis(freqs, shape, include_smooth=True)
             g = np.full(b.g_shape, pr['groundspill'] ** 2)
             g[:, 0] = pr['gs_smooth'] ** 2
@@ -753,6 +770,24 @@ RIPPLE_PERIOD = 17.4
 
 #: Fraction of each systematic's variance common to every dish. The
 #: atmosphere is the same sky above every dish.
+#: Each dish's own smooth spill, K (std): different ground under each
+#: antenna, on top of the array-common 0.5 K. "Tens of mK" (Geoff,
+#: 2026-12-16).
+SPILL_SCATTER = 0.03
+
+
+def _smooth_spill(grid, kw, level, gradient, seed):
+    """The smooth (non-ripple) part of a ground-spill cube, std ``level`` K."""
+    if not level:
+        return np.zeros(grid.shape)
+    k = {**kw, 'gradient': gradient}
+    cube, truth = groundspill_cube(
+        grid.freqs, grid.shape, ripple_rms=k['rms'], spill_level=level,
+        period=k['period'], gradient=gradient,
+        rng=np.random.default_rng(seed))
+    return cube - truth['basis'].cube(truth['g_true'])
+
+
 COMMON_FRAC = {'groundspill': 0.5, 'onef': 0.5, 'leakage': 0.5,
                'atmosphere': 1.0, 'gain': 0.5}
 
@@ -880,7 +915,7 @@ def make_multidish_mock(n_dish=4, shape=MOCK_SHAPE, seed=0, systematic=None,
                         width_scatter=0.01, ripple_amp=RIPPLE_AMP,
                         ripple_scatter=0.5, ripple_period=RIPPLE_PERIOD,
                         channel_frac=0.05, drop_rows=3, drop_frac=0.25,
-                        identical=False):
+                        spill_scatter=SPILL_SCATTER, identical=False):
     """Build ``n_dish`` dishes observing one sky.
 
     **Noise is set by the combined sensitivity**: ``del_t`` is the
@@ -898,6 +933,13 @@ def make_multidish_mock(n_dish=4, shape=MOCK_SHAPE, seed=0, systematic=None,
         Fraction of each systematic's variance shared by every dish
         (default :data:`COMMON_FRAC`). Each dish's cube is
         ``sqrt(c) x common + sqrt(1 - c) x own``, both in the dish's basis.
+        For ground spill this mixes the ripple only; the smooth spill is
+        set by ``spill_scatter``.
+    spill_scatter : float
+        Standard deviation, K, of each dish's OWN smooth spill (its own level
+        and scan gradient: a different patch of ground), on top of the
+        array-common smooth spill of ``spill_level`` (0.5 K). Tens of mK by
+        default (:data:`SPILL_SCATTER`).
     width_scatter, ripple_amp, ripple_scatter, ripple_period :
         :func:`dish_beam_params`; the mean beam is the 1.5 deg Gaussian.
     channel_frac : float
@@ -963,6 +1005,18 @@ def make_multidish_mock(n_dish=4, shape=MOCK_SHAPE, seed=0, systematic=None,
                                                 len(SYSTEMATICS)))))
         for name in (names or []):
             kw = {**SYSTEMATICS[name], **sys_kwargs.get(name, {})}
+            smooth = None
+            if name == 'groundspill':
+                # The smooth spill: array-common, plus each dish's own.
+                smooth = _smooth_spill(grid, kw, kw['spill_level'],
+                                       kw['gradient'], common_seeds[name])
+                if not identical and spill_scatter:
+                    r = np.random.default_rng([dish_seeds[name], 1])
+                    smooth = smooth + _smooth_spill(
+                        grid, kw, spill_scatter,
+                        float(kw['gradient'] + 0.3 * r.normal()),
+                        dish_seeds[name])
+                kw = {**kw, 'spill_level': 0.0}
             c_cube, basis, c_g = systematic_cube(name, grid,
                                                  common_seeds[name], sky=sky,
                                                  **kw)
@@ -981,6 +1035,8 @@ def make_multidish_mock(n_dish=4, shape=MOCK_SHAPE, seed=0, systematic=None,
                                                  sky=sky, **o_kw)
                 b = np.sqrt(1 - cf[name])
                 cube, g = cube + b * o_cube, g + b * np.ravel(o_g)
+            if smooth is not None:
+                cube = cube + smooth
             sys_i += cube
             parts.append(basis)
             gs.append(g)
@@ -1004,7 +1060,9 @@ def make_multidish_mock(n_dish=4, shape=MOCK_SHAPE, seed=0, systematic=None,
                   del_t=del_t, tsys_scatter=tsys_scatter,
                   beam_params=bp, ripple_period=ripple_period,
                   channel_frac=0.0 if identical else channel_frac,
-                  drop_rows=drop_rows, n_drop=n_drop, identical=identical)
+                  drop_rows=drop_rows, n_drop=n_drop,
+                  spill_scatter=0.0 if identical else spill_scatter,
+                  identical=identical)
     return MultiMock(grid=grid, hi=hi, foreground=fg, footprint=footprint,
                      cubes=np.array(cubes), masks=masks, noise_var=noise_var,
                      systematics=np.array(systs), beams=beams,
