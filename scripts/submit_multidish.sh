@@ -6,7 +6,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=64GB
+#SBATCH --mem=32GB
 #SBATCH --time=72:00:00
 #SBATCH --array=0-9
 
@@ -28,16 +28,17 @@
 #   PYTHON     interpreter with imgibbs's dependencies, FastBox included
 #              (default: python)
 #   OUT_ROOT   where run directories go (default: outputs/multidish)
-#   N_DISH     dishes (default 16)
-#   N_SAMPLES  samples per chain (default 3000; A arms use min(200, this))
-#   SYS        systematics injected (default onef,leakage,gain, see below)
+#   N_DISH     dishes (default 8)
+#   N_SAMPLES  samples per chain (default 2000; A arms use min(200, this))
+#   SYS        systematics injected (default groundspill,onef,leakage,gain)
 #   MODEL      systematics modelled (default: same as injected)
 #   EXTRA      anything else for run_multidish.py
 #
-# Memory at 16 dishes with 1/f, leakage and gain (14 amplitudes per dish):
-# ~1.4 GB of marginal-noise templates, ~3 GB for the Woodbury coupling rows
-# and their preconditioned copies, ~1.5 GB for the exact-mask foreground
-# block; a 4-dish run peaked at ~5 GB. 64 GB leaves room.
+# Cost (laptop, 12 cores; Ilifu will differ): 8 dishes 79 s/sample, so 2000
+# samples ~44 h; the summed foreground block takes ~4 min to build once.
+# Memory peaks at 5.5 GB for 4 dishes and 9.0 GB for 8 (22 amplitudes per
+# dish); 32 GB leaves room. 16 dishes would be ~160 s/sample and ~16 GB:
+# beyond 72 h at 2000 samples.
 
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$(dirname "$0")/..}"
@@ -45,8 +46,8 @@ mkdir -p logs
 
 PYTHON=${PYTHON:-python}
 OUT_ROOT=${OUT_ROOT:-outputs/multidish}
-N_DISH=${N_DISH:-16}
-N_SAMPLES=${N_SAMPLES:-3000}
+N_DISH=${N_DISH:-8}
+N_SAMPLES=${N_SAMPLES:-2000}
 EXTRA=${EXTRA:-}
 TASK=${SLURM_ARRAY_TASK_ID:?run as an array job}
 
@@ -59,12 +60,13 @@ export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 
-# Systematics: 1/f, leakage and gain, injected and modelled per dish. The
-# atmosphere and the smooth ground spill are left out of this first run:
-# per dish, with their wide priors, they stall the solve (docs/STATUS.md,
-# 2026-12-15, "multi-dish joint fit"); they need array-common blocks first.
+# Systematics: ground spill, 1/f, leakage and gain, injected and modelled
+# per dish. Each dish's smooth spill differs from the array's by ~30 mK
+# (--spill-scatter; different ground under each antenna). No atmosphere:
+# selfcal's per-receiver time baseline removes it from the data (decided
+# 2026-12-16; docs/STATUS.md, "multi-dish joint fit").
 # Override with SYS=... and MODEL=... (MODEL=same models what is injected).
-SYS=${SYS:-onef,leakage,gain}
+SYS=${SYS:-groundspill,onef,leakage,gain}
 MODEL=${MODEL:-same}
 A_SAMPLES=$(( N_SAMPLES < 200 ? N_SAMPLES : 200 ))
 COMMON="6 --n-dish ${N_DISH} --mock-seed 0 --n-kbins 12 --mock-systematic ${SYS} --model-systematic ${MODEL}"

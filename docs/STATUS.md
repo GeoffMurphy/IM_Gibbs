@@ -4,7 +4,7 @@ The working record for this repository: what the current configuration is, why
 it is that way, and what is still wrong with it. Read this before trusting a
 number out of here.
 
-Last substantive update: 2026-12-15 (multi-dish joint fit; atmosphere and
+Last substantive update: 2026-12-16 (multi-dish joint fit; atmosphere and
 multiplicative gain blocks).
 
 > **Since 2026-11-05 nothing here reads observational data.** Every notebook,
@@ -1681,7 +1681,7 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 
 ## Changelog
 
-### 2026-12-15 — multi-dish joint fit (branch `multidish`)
+### 2026-12-15/16 — multi-dish joint fit (branch `multidish`)
 
 `imgibbs.multidish` fits several dishes at once: one H I sky `s` and one
 foreground `f`, seen through each dish's own beam, mask, noise level and
@@ -1690,8 +1690,9 @@ systematics, `d_i = w_i (B_i (Us s + Uf f) + Ug g_i) + n_i`. Each dish's
 `(s, f)` only and its size does not grow with the number of dishes; the
 normal operator is `sum_i B_i N'_i^-1 B_i`. `g_i` is drawn dish by dish
 after the solve, and `S`, `F` exactly as in `run_chain`. The preconditioner
-is built on an "effective dish" (noise-weighted `sum B_i^2 / N_i`) plus the
-stacked Woodbury rows of every dish. `scripts/run_multidish.py` runs it on a
+is the one-dish one on an "effective dish" (noise-weighted
+`sum B_i^2 / N_i`), except for its exact-mask foreground block, summed over
+the dishes (see below), plus the stacked Woodbury rows of every dish. `scripts/run_multidish.py` runs it on a
 multi-dish mock (`make_multidish_mock`: per-dish beam width and ripple
 phase/amplitude, per-dish noise level, channel and scan-row flags, and each
 systematic a mix of an array-common and a per-dish part, `COMMON_FRAC`), or
@@ -1699,7 +1700,7 @@ the same mock as one averaged map through `run_chain` (`--fit average`).
 `scripts/submit_multidish.sh` is the Slurm array; `multidish_summary.py`
 reads it back.
 
-**Exact check** (`tests/test_multidish.py`): with identical dishes the
+**Exact checks** (`tests/test_multidish.py`): with identical dishes the
 joint `A` and `b` equal `construct_A` / `construct_b` for the noise-weighted
 mean map, to machine precision; a one-dish joint chain reproduces
 `run_chain` on the full grid (same F, same matvec counts).
@@ -1712,40 +1713,87 @@ than at 1 (oversubscription), which is what made the first 4-dish run
 look hung. `submit_multidish.sh` sets `OPENBLAS/OMP/MKL_NUM_THREADS=1`; the
 older submit scripts set nothing, so earlier Ilifu runs may have paid this.
 
-**What does NOT work yet: atmosphere and smooth ground spill, per dish.**
-On the full grid with 4 dishes (each block injected and modelled alone):
-1/f, leakage, gain 40-55 matvecs per solve, atmosphere 94, ground spill
-(with its 10 K smooth template) 1240. In combination the solve stalls:
-atmosphere + 1/f at a relative residual of 1e-4, atmosphere + ground spill
-at 1e-3, ground spill + gain near 2e-6; any pair of 1/f, leakage, gain
-converges. The operator is accurate to 1e-13 and `P` is well conditioned
-(7.7e5); the stall is the Woodbury correction `K = P - (w C) M1 C^T`,
-which for a template the beamed foregrounds almost reproduce is the small
-difference of two ~1e10 terms, so the approximate `M1` gets it wrong.
+**Solver: the exact foreground block must be summed over dishes.** The
+first version built the preconditioner's exact-mask foreground block
+(`MaskedForegroundBlock`) for one "effective dish" (noise-weighted mean beam
+and mask). With per-dish flags and beams that is wrong enough to stall
+any per-dish template the beamed foregrounds almost reproduce -- the smooth
+ground spill, the atmosphere: the Woodbury correction
+`K = P - (w C) M1 C^T` is then the small difference of two ~1e10 terms and
+the approximate `M1` gets it wrong. Ground spill alone, 4 dishes, first
+solve: 1 dish 157 matvecs; 4 identical dishes without flags 26; 4 dishes
+with their own beams and spill, no flags, 469; the same with their own
+flags, > 1240 (never converged). `summed_foreground_block` builds each
+dish's block and adds them (the data part is kept apart from `F`), exact in
+every dish's mask, beam and noise; tested against the joint operator. The
+same ground-spill solve then takes **32 matvecs**. Default; `--fg-block
+effective` restores the old one. Cost ~30 s per dish to build, once.
 
-The single-dish cure for that (finding 9: project `B Uf` out of the
-template, `beam_project`) does make these converge -- but with several
-dishes it is NOT a reparametrisation. `f` is shared and each dish has its
-own beam and amplitudes, so dish `i` would need `f - c_i g_i`: the
-projection hands every dish foreground freedom of its own. On the mock the
-first sample's foreground variance then came out at ~1e10 against ~5e3
-(ground spill alone: 7e9 projected, 4e4 not), and F ran away. It was taken
-out again. Restricting the projection to the low Legendre modes or to where
-the beam passes > 0.3 did not help.
+The single-dish cure for a near-degenerate template (finding 9: project
+`B Uf` out of it, `beam_project`) is NOT available here. With one dish it
+is an exact reparametrisation; with several, `f` is shared while each dish
+has its own beam and amplitudes, so dish `i` would need `f - c_i g_i`: the
+projection gives every dish foreground freedom of its own. Tried on the way:
+the first sample's foreground variance came out at ~1e10 against ~5e3 and F
+ran away, with or without restricting it to the low modes or to where the
+beam passes > 0.3.
 
-What this points to: the atmosphere and the smooth spill are large (~3 K,
-0.5 K), unbeamed, smooth in frequency and mostly COMMON to the array, and
-modelling them per dish with wide priors is what is ill-posed. The next
-step is array-common blocks (one set of amplitudes shared by every dish,
-per-dish parts only for what really differs), not more preconditioning.
+**Shared systematic blocks** (`DishStack(shared=(basis, H))`,
+`--shared-systematic`): one set of amplitudes common to every dish,
+marginalised by a second Woodbury step on top of each dish's own; exact
+draws of `h` then `g_i | h`; tested equal to a single update over all the
+amplitudes. A block may be both shared and per dish (array-common part plus
+each dish's deviation, split by the priors). Ground spill can now be
+modelled as `gs_ripple` and `gs_smooth` separately.
 
-**Cost** (laptop, 12 cores, BLAS 1 thread, FFT 12 workers; 1/f, leakage and
-gain injected and modelled, 6 Legendre modes, 12 k-bins; 6 samples each):
-4 dishes ~25 s/sample, 8 dishes 33.5 s/sample (49-87 matvecs per solve,
-median 62). Roughly 17 s + 2 s per dish, so ~50 s at 16 dishes: 3000
-samples in ~42 h, inside the 72 h array limit. The exact-mask foreground
-block takes ~70 s to build once. F stayed sane in both (mode 0 4e3 -> 9e3
-over six samples, as in a one-dish chain).
+**The atmosphere is not modelled** (decided with Geoff, 2026-12-16). The
+data are calibrated by selfcal (museek `gain_selfcalibration_plugin`), which
+removes each receiver's time mean and a polynomial baseline in time; at
+constant elevation that takes the atmosphere out, and the point-source
+calibration models it explicitly. It was also the one block nothing made
+work: per dish, shared, or left to `f`, the solve stalled (1e-6 to 6e-4) or
+F inflated. The mock's 0.3 K session steps with 1.5-pixel edges are mostly
+high `k_perp`, where the beam passes little; that is what an unbeamed
+template with a flat spectrum costs, and the calibrated data do not have it.
+
+**Ground spill per dish works once the dishes differ realistically.** The
+mock's per-dish smooth spill was ~0.35 K (half the variance of a 0.5 K
+spill); Geoff expects tens of mK (different ground under each antenna), so
+the mock now has an array-common 0.5 K smooth spill plus each dish's own,
+std `--spill-scatter` 30 mK. 4 dishes, ground spill + 1/f + leakage + gain,
+3 samples each:
+
+| model | matvecs per solve | F |
+|---|---|---|
+| per dish, smooth prior 10 K (default) | 123, 94, 94 | sane |
+| per dish, smooth prior 1 K | 122, 124, 94 | sane, identical |
+| smooth shared, ripple per dish | 122, then > 1872 twice | runs away (1e12) |
+| smooth shared + per dish (0.1 K), ripple per dish | 124, 188, 219 | sane |
+
+The shared-only model fails because nothing absorbs each dish's own 30 mK;
+the hierarchical one works but costs more than plain per-dish blocks. With
+0.35 K per dish the per-dish model had stalled near 1.5e-6. **Default: every
+block per dish, no atmosphere.**
+
+**The tolerance matters for bins 0-2.** The same solve (4 dishes, the four
+blocks) stopped at a relative residual of 2.9e-6 instead of 7e-7 gave
+P(k) 1.85x, 1.38x, 1.12x in bins 0-2 (bins 3+ within 0.1%), and `f` off by
+0.5-5 `sqrt(F)`; at 9.6e-5, 21x in bin 0. A chain whose solves stall just
+above `tol` biases the lowest bins and, through `f`, inflates F. `--tol`
+stays 1e-6, and a solve that does not reach it is logged
+(`--solve-log-every` shows the residual). Worth checking whether 1e-6 is
+itself enough for bin 0 in the one-dish chains.
+
+**Cost** (laptop, 12 cores, BLAS 1 thread, FFT 12 workers; ground spill,
+1/f, leakage and gain per dish, 6 Legendre modes, 12 k-bins, 6 samples):
+**8 dishes 79 s/sample** (median 107 matvecs, all solves converged), peak
+memory 9.0 GB; 4 dishes 5.5 GB. Roughly linear in the dish count, so 16
+dishes would be ~160 s/sample: 2000 samples > 72 h. The first run is
+therefore **8 dishes, 2000 samples** (~44 h). Building the summed
+foreground block takes ~4 min at 8 dishes. Without ground spill (1/f,
+leakage, gain only) 8 dishes ran at 33.5 s/sample. **Do not run more than
+two of these at once on a 16 GB machine**: four 4-dish runs together
+crashed WSL twice (out of memory).
 
 ### 2026-12-15 — atmosphere and multiplicative gain blocks
 

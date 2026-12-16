@@ -319,16 +319,16 @@ the same mock as one averaged map for comparison:
 
 ```bash
 python scripts/run_multidish.py 6 --n-dish 8 --n-samples 2000 \
-    --mock-systematic onef,leakage,gain --out outputs/md8
+    --mock-systematic groundspill,onef,leakage,gain --out outputs/md8
 python scripts/run_multidish.py 6 --n-dish 8 --fit average ...   # the baseline
 sbatch scripts/submit_multidish.sh        # the arms, as a Slurm array
 python scripts/multidish_summary.py outputs/multidish
 ```
 
 Give BLAS one thread and the FFTs the cores (`OPENBLAS_NUM_THREADS=1`,
-`IMGIBBS_FFT_WORKERS`); the submit script does. The atmosphere and the
-smooth ground spill do not work per dish yet: see `docs/STATUS.md`,
-"multi-dish joint fit".
+`IMGIBBS_FFT_WORKERS`); the submit script does. Systematics can also be
+shared by the whole array (`--shared-systematic`). The atmosphere is not
+modelled: selfcal removes it. See `docs/STATUS.md`, "multi-dish joint fit".
 
 ---
 
