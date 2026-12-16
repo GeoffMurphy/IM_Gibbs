@@ -309,6 +309,27 @@ reconstructs it exactly — writing the full cube each iteration costs another
 ~6 MB per sample for no extra information, and is now opt-in behind `--save-S`.
 `outputs/` is gitignored.
 
+### Several dishes
+
+`imgibbs.multidish` fits several dishes jointly: one H I sky and one
+foreground, each dish with its own beam, mask, noise and systematics (the
+per-dish amplitudes integrated out of the solve, so its size does not grow
+with the dish count). `run_multidish.py` runs it on a multi-dish mock, or
+the same mock as one averaged map for comparison:
+
+```bash
+python scripts/run_multidish.py 6 --n-dish 8 --n-samples 2000 \
+    --mock-systematic groundspill,onef,leakage,gain --out outputs/md8
+python scripts/run_multidish.py 6 --n-dish 8 --fit average ...   # the baseline
+sbatch scripts/submit_multidish.sh        # the arms, as a Slurm array
+python scripts/multidish_summary.py outputs/multidish
+```
+
+Give BLAS one thread and the FFTs the cores (`OPENBLAS_NUM_THREADS=1`,
+`IMGIBBS_FFT_WORKERS`); the submit script does. Systematics can also be
+shared by the whole array (`--shared-systematic`). The atmosphere is not
+modelled: selfcal removes it. See `docs/STATUS.md`, "multi-dish joint fit".
+
 ---
 
 ## Layout
@@ -323,6 +344,8 @@ imgibbs/
   covariance.py     the inverse-gamma and inverse-Wishart draws
   systematics.py    instrumental systematics: the ground-spill block
   beam.py           chromatic primary beam B on the sky, Gaussian or measured
+  multidish.py      the joint fit of several dishes, and its mock
+  _fft.py           multi-threaded FFTs (scipy.fft workers)
   data.py           where optional inputs of your own go
 notebooks/
   1_end_to_end.ipynb        mock -> sampling -> results, against PCA + T(k)
@@ -337,6 +360,9 @@ scripts/
   fg_precond_spectrum.py    preconditioner spectra on a sub-box of the mask
   submit_beam_injection.sh  SLURM wrapper, one job per beam arm
   submit_gibbs.sh           SLURM wrapper
+  run_multidish.py          joint fit of several dishes (or their averaged map)
+  submit_multidish.sh       SLURM array, one task per multi-dish arm
+  multidish_summary.py      P(k), R-hat and g recovery across the arms
   submit_systematics.sh     SLURM wrapper, one job per arm
 tests/              regression tests on the geometry, binning, systematics and beam
 docs/STATUS.md      what is settled, what is open, what is known to be wrong

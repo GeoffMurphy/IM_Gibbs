@@ -37,6 +37,7 @@ from .systematics import (
 )
 from .beam import (
     FWHM_TO_SIGMA, Beam, beam_fwhm, chromatic_leakage, gaussian_beam,
+    gaussian_beam_fwhm,
     load_beam_table, radial_transfer, tabulated_beam, beam_from_spec,
     grid_beam, read_beam_profiles,
     beam_run_args,
@@ -81,7 +82,8 @@ __all__ = [
     'ModulatedBasis', 'gain_basis', 'gain_reference', 'deflate_per_pixel',
     'atmosphere_basis', 'atmosphere_cube', 'atmosphere_spectrum',
     'session_fractions', 'airmass', 'ATM_ELEVATIONS', 'T_ATM_ZENITH',
-    'Beam', 'gaussian_beam', 'beam_fwhm', 'chromatic_leakage', 'FWHM_TO_SIGMA',
+    'Beam', 'gaussian_beam', 'gaussian_beam_fwhm', 'beam_fwhm',
+    'chromatic_leakage', 'FWHM_TO_SIGMA',
     'tabulated_beam', 'load_beam_table', 'radial_transfer',
     'grid_beam', 'read_beam_profiles',
     'beam_from_spec', 'beam_run_args',
