@@ -83,6 +83,7 @@ amplitudes and the polynomial order are all arguments.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -914,10 +915,52 @@ def _kl_modes(cov, n_keep, deflate=None):
         P = np.eye(cov.shape[0]) - deflate.T @ deflate
         cov = P @ cov @ P
     vals, vecs = np.linalg.eigh(cov)
-    order = np.argsort(vals)[::-1][:int(n_keep)]
-    vals, vecs = vals[order], vecs[:, order].T
+    order = np.argsort(vals)[::-1]
+    vals, vecs = vals[order], vecs[:, order]
+    vecs, clusters = _canonical_eigenvectors(vals, vecs)
+    n_keep = int(n_keep)
+    for c in clusters:
+        if c.start < n_keep < c.stop:
+            warnings.warn(f'n_keep={n_keep} splits a degenerate group of '
+                          f'eigenvectors ({c.start}-{c.stop - 1}); the half '
+                          f'kept is fixed by convention, not by the '
+                          f'covariance (an even count keeps cos/sin pairs '
+                          f'whole)', stacklevel=3)
+    vals, vecs = vals[:n_keep], vecs[:, :n_keep].T
     vecs = vecs / np.sqrt(np.mean(vecs ** 2, axis=1))[:, None]
     return vecs, np.maximum(vals, 0.0)
+
+
+def _canonical_eigenvectors(vals, vecs, rtol=1e-9):
+    """Remove the arbitrariness ``eigh`` leaves in its eigenvectors.
+
+    ``vals`` sorted descending, ``vecs`` columns to match. A stationary
+    (circulant) covariance has exactly degenerate cos/sin pairs, and
+    ``eigh`` returns any rotation within each pair -- which one depends on
+    the BLAS build and threading, so a basis rebuilt in another process
+    need not match the one a chain was sampled in (docs/STATUS.md: a
+    reloaded mock's 1/f basis did not reproduce its own cube). Each group of
+    equal eigenvalues is replaced by a basis fixed by its span alone: a
+    seeded reference projected onto the span, then QR with a positive
+    diagonal. Single vectors just get a fixed sign.
+
+    Returns ``(vecs, clusters)``; ``clusters`` are slices of the groups.
+    """
+    n = len(vals)
+    scale = max(np.abs(vals).max(), 1e-300)
+    clusters, start = [], 0
+    for i in range(1, n + 1):
+        if i == n or abs(vals[i] - vals[start]) > rtol * scale:
+            clusters.append(slice(start, i))
+            start = i
+    ref = np.random.default_rng(20261215).normal(size=(vecs.shape[0], n))
+    out = vecs.copy()
+    for c in clusters:
+        V = vecs[:, c]
+        R = ref[:, c]
+        q, r = np.linalg.qr(V @ (V.T @ R))
+        out[:, c] = q * np.sign(np.diag(r))[None, :]
+    return out, [c for c in clusters if c.stop - c.start > 1]
 
 
 def onef_basis(freqs, shape, alpha=1.0, beta=1.0, knee_cycles=1.0,
@@ -1029,3 +1072,273 @@ def realise(basis, prior_var, rms, rng=None):
     cube = basis.cube(g)
     scale = rms / cube.std()
     return cube * scale, g * scale
+
+
+# ---------------------------------------------------------------------------
+# Multiplicative gain
+# ---------------------------------------------------------------------------
+
+class ModulatedBasis:
+    """A systematic that multiplies a reference cube: ``Ug g = ref * (U g)``.
+
+    A gain error ``gamma(x, nu)`` turns the sky the receiver sees into
+    ``(1 + gamma) T``. To first order the contaminant is ``gamma * T``, which
+    is linear in ``gamma`` once ``T`` is fixed. ``base`` spans ``gamma`` --
+    the same separable scan x spectrum structure as the additive blocks --
+    and ``ref`` is ``T``. The amplitudes are fractional gain errors, not K.
+
+    ``ref`` is not known exactly in a fit. The data are foreground-dominated
+    to ~1e-3, so their per-pixel projection onto the foreground basis is a
+    good stand-in; the error that leaves is ``gamma`` times the HI and noise,
+    second order.
+
+    Attributes
+    ----------
+    base : SystematicBasis
+        Spans ``gamma``; dimensionless.
+    ref : array, length Nx*Ny*Nz
+        The cube ``gamma`` multiplies, K.
+    """
+
+    def __init__(self, base, ref):
+        self.base = base
+        self.shape = tuple(base.shape)
+        self.ref = np.asarray(ref, dtype=float).ravel()
+        if self.ref.size != int(np.prod(self.shape)):
+            raise ValueError(f'ref has {self.ref.size} voxels, basis grid is '
+                             f'{self.shape}')
+
+    @property
+    def n_s(self):
+        return self.base.n_s
+
+    @property
+    def n_t(self):
+        return self.base.n_t
+
+    @property
+    def g_shape(self):
+        return self.base.g_shape
+
+    @property
+    def n_params(self):
+        return self.base.n_params
+
+    def apply(self, g):
+        return self.ref * self.base.apply(g)
+
+    def adjoint(self, y):
+        return self.base.adjoint(self.ref * np.asarray(y).ravel())
+
+    def gram(self):
+        cols = [np.asarray(self.adjoint(self.apply(e))).ravel()
+                for e in np.eye(self.n_params)]
+        return np.array(cols).T
+
+    def cube(self, g):
+        return self.apply(g).reshape(self.shape)
+
+
+def gain_reference(data_cube, fg_basis):
+    """A reference sky for :class:`ModulatedBasis`, from the data alone.
+
+    The per-pixel projection of the data onto the (orthonormal) foreground
+    basis: the beamed foreground plus whatever of the HI, noise and
+    systematics is smooth in frequency. Flagged voxels stay zero, so the
+    template is zero wherever the data carry no weight.
+    """
+    d = np.asarray(data_cube, dtype=float)
+    d2 = d.reshape(-1, d.shape[-1])
+    fg_basis = np.asarray(fg_basis, dtype=float)
+    ref = (d2 @ fg_basis.T) @ fg_basis
+    return np.where(d2 != 0, ref, 0.0).reshape(d.shape)
+
+
+def deflate_per_pixel(basis, fg_basis):
+    """``basis`` with the foreground span projected out of every pixel.
+
+    :func:`deflate_foreground` projects separable *spectral* templates; a
+    :class:`ModulatedBasis` is not separable (each pixel's spectrum is
+    ``T(x, nu)`` times a template), so this projects each template cube
+    pixel by pixel instead. The part removed is exactly what ``Uf f`` can
+    fit without a beam, so ``f`` takes it and amplitudes keep their meaning
+    -- as for :func:`beam_project`. Returns a :class:`TemplateBasis`.
+    """
+    fg_basis = np.asarray(fg_basis, dtype=float)
+    nz = basis.shape[2]
+    out = []
+    for e in np.eye(basis.n_params):
+        t = np.asarray(basis.apply(e)).reshape(-1, nz)
+        t = t - (t @ fg_basis.T) @ fg_basis
+        out.append(t.ravel())
+    return TemplateBasis(templates=np.array(out), shape=tuple(basis.shape),
+                         g_shape=tuple(basis.g_shape))
+
+
+def gain_basis(freqs, shape, ref, alpha=1.0, beta=1.0, knee_cycles=1.0,
+               n_scan=2, n_spec=2, scan_axis=0):
+    """A multiplicative-gain :class:`ModulatedBasis` and its prior shape.
+
+    ``gamma`` is a 1/f process, separable in time (the scan) and frequency
+    (the bandpass), truncated to its leading KL modes exactly as
+    :func:`onef_basis` does -- but **not** deflated: the foreground span
+    has to be removed from ``gamma * T``, not from ``gamma``. Use
+    :func:`deflate_per_pixel` (no beam) or :func:`beam_project` (beam) on
+    the result for that.
+
+    The receiver-temperature part of a gain fluctuation, ``gamma * T_rx``,
+    is additive and spatially uniform up to ``gamma``: that is the additive
+    1/f block. This block is the sky part.
+
+    Returns
+    -------
+    basis : ModulatedBasis
+    prior_var : array ``(n_scan, n_spec)``, relative, summing to 1.
+    """
+    base, prior_var = onef_basis(freqs, shape, alpha=alpha, beta=beta,
+                                 knee_cycles=knee_cycles, n_scan=n_scan,
+                                 n_spec=n_spec, scan_axis=scan_axis,
+                                 fg_basis=None)
+    return ModulatedBasis(base, ref), prior_var
+
+
+# ---------------------------------------------------------------------------
+# Atmosphere
+# ---------------------------------------------------------------------------
+
+#: Zenith brightness temperature of the atmosphere near 1 GHz, K -- the dry
+#: (oxygen) continuum dominates; ~2 K is the usual figure for L band.
+T_ATM_ZENITH = 2.0
+
+#: Elevations of the observing sessions in the default mock, deg. MeerKLASS
+#: scans at fixed elevation; ~41.5 deg is typical, and some blocks were
+#: taken lower (the 32 deg rising blocks of the box13 maps).
+ATM_ELEVATIONS = (41.5, 32.0, 41.5)
+
+
+def airmass(elevation_deg):
+    """Plane-parallel airmass, ``1 / sin(el)``."""
+    return 1.0 / np.sin(np.radians(np.asarray(elevation_deg, dtype=float)))
+
+
+def session_fractions(shape, n_sessions=3, overlap=0.15, edge=1.5,
+                      scan_axis=0):
+    """The fraction of each map pixel's data taken in each session.
+
+    A session at fixed elevation covers a strip of the map across the scan
+    direction; sessions at different elevations cover different, overlapping
+    strips. A pixel's atmosphere is the hit-weighted mean over the sessions
+    that saw it, so these fractions are the spatial templates.
+
+    Parameters
+    ----------
+    shape : tuple (Nx, Ny, Nz)
+    n_sessions : int
+    overlap : float
+        Overlap between neighbouring strips, as a fraction of a strip.
+    edge : float
+        Softness of the strip edges, pixels.
+    scan_axis : {0, 1}
+        Strips run along this axis and are stacked across the other.
+
+    Returns
+    -------
+    array ``(n_sessions, Nx * Ny)``; columns sum to 1.
+    """
+    nx, ny = shape[0], shape[1]
+    n_across = (ny, nx)[scan_axis]
+    width = n_across / n_sessions
+    pos = np.arange(n_across) + 0.5
+    hits = []
+    for s in range(n_sessions):
+        lo = s * width - overlap * width
+        hi = (s + 1) * width + overlap * width
+        if s == 0:
+            lo = -np.inf
+        if s == n_sessions - 1:
+            hi = np.inf
+        hits.append(0.5 * (np.tanh((pos - lo) / edge)
+                           - np.tanh((pos - hi) / edge)))
+    hits = np.array(hits)
+    frac = hits / hits.sum(axis=0)
+    rows = []
+    for f in frac:
+        rows.append((np.repeat(f[None, :], nx, axis=0) if scan_axis == 0
+                     else np.repeat(f[:, None], ny, axis=1)).ravel())
+    return np.array(rows)
+
+
+def atmosphere_spectrum(freqs, index=0.0, nu_ref=None):
+    """``(nu / nu_ref)^index``, equal to 1 at ``nu_ref`` (default: band centre).
+
+    The dry continuum is smooth over any band this sampler sees; the index
+    only matters in that it keeps the template inside the foreground span.
+    """
+    freqs = np.asarray(freqs, dtype=float)
+    nu_ref = float(np.mean(freqs)) if nu_ref is None else float(nu_ref)
+    return (freqs / nu_ref) ** index
+
+
+def atmosphere_basis(freqs, shape, n_sessions=3, order=1, index=0.0,
+                     overlap=0.15, edge=1.5, scan_axis=0):
+    """Atmospheric emission as a :class:`SystematicBasis`.
+
+    Spatially: each session's strip (:func:`session_fractions`) times a
+    Legendre polynomial along the scan up to ``order`` -- the session's mean
+    airmass, then a slow drift with time (weather). Spectrally: one smooth
+    template, :func:`atmosphere_spectrum`, unit RMS. ``n_sessions * (order +
+    1)`` amplitudes, in K.
+
+    **Only useful with a beam.** The spectrum is smooth, so without a beam
+    the foreground block absorbs the whole term pixel by pixel. With one,
+    the atmosphere -- like the smooth ground spill -- is not beamed and
+    ``B Uf f`` cannot fit its sharp session edges.
+    """
+    frac = session_fractions(shape, n_sessions=n_sessions, overlap=overlap,
+                             edge=edge, scan_axis=scan_axis)
+    scan = scan_templates(shape, order=order, scan_axis=scan_axis)
+    spatial = np.array([f * p for f in frac for p in scan])
+    spatial = spatial / np.sqrt(np.mean(spatial ** 2, axis=1))[:, None]
+    spec = atmosphere_spectrum(freqs, index=index)[None, :]
+    spec = spec / np.sqrt(np.mean(spec ** 2))
+    return SystematicBasis(spatial=spatial, spectral=spec,
+                           shape=tuple(int(n) for n in shape))
+
+
+def atmosphere_cube(freqs, shape, t_zenith=T_ATM_ZENITH,
+                    elevations=ATM_ELEVATIONS, rms=1e-2, order=1, index=0.0,
+                    overlap=0.15, edge=1.5, scan_axis=0, rng=None):
+    """An atmospheric emission cube, in K, for injection.
+
+    Each session contributes ``t_zenith * airmass(el)`` times
+    :func:`atmosphere_spectrum`, plus a weather drift along the scan (a
+    random Legendre series of degree 1..``order`` with RMS ``rms`` K),
+    weighted by the session's share of each pixel.
+
+    Returns ``(cube, basis, g_true)``; the cube lies in ``basis`` exactly.
+    """
+    rng = np.random.default_rng() if rng is None else rng
+    elevations = np.atleast_1d(np.asarray(elevations, dtype=float))
+    n_sessions = len(elevations)
+    nx, ny, nz = shape
+    frac = session_fractions(shape, n_sessions=n_sessions, overlap=overlap,
+                             edge=edge, scan_axis=scan_axis)
+    n_along = (nx, ny)[scan_axis]
+    vander = np.polynomial.legendre.legvander(
+        np.linspace(-1, 1, n_along), int(order)).T
+    level = np.zeros(nx * ny)
+    for f, el in zip(frac, elevations):
+        drift = np.zeros(n_along)
+        if order > 0:
+            c = rng.normal(size=order)
+            drift = c @ vander[1:]
+            drift *= rms / max(drift.std(), 1e-30)
+        drift2 = (np.repeat(drift[:, None], ny, axis=1) if scan_axis == 0
+                  else np.repeat(drift[None, :], nx, axis=0)).ravel()
+        level += f * (t_zenith * airmass(el) + drift2)
+    cube = np.outer(level, atmosphere_spectrum(freqs, index=index))
+    cube = cube.reshape(shape)
+    basis = atmosphere_basis(freqs, shape, n_sessions=n_sessions, order=order,
+                             index=index, overlap=overlap, edge=edge,
+                             scan_axis=scan_axis)
+    return cube, basis, best_fit_amplitudes(basis, cube)

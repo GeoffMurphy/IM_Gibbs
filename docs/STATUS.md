@@ -4,7 +4,7 @@ The working record for this repository: what the current configuration is, why
 it is that way, and what is still wrong with it. Read this before trusting a
 number out of here.
 
-Last substantive update: 2026-11-05 (switched to fully generated mocks).
+Last substantive update: 2026-12-15 (atmosphere and multiplicative gain blocks).
 
 > **Since 2026-11-05 nothing here reads observational data.** Every notebook,
 > script and test runs on mocks built by `imgibbs.mock` — FastBox H I and
@@ -1680,6 +1680,83 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 
 ## Changelog
 
+### 2026-12-15 — atmosphere and multiplicative gain blocks
+
+Two more systematics, as mock terms (`make_mock(systematic='atmosphere')`,
+`'gain'`) and as model blocks (`run_gibbs.py --atmosphere`, `--gain`). Both
+go in the same `g` as the other three and work with the marginal `g` solve.
+`systematic='all'` still means ground spill + 1/f + leakage
+(`mock.ALL_SYSTEMATICS`), so every earlier `'all'` command is unchanged, and
+the new systematics draw from streams of their own, so adding them does not
+move the existing draws.
+
+- **Atmosphere** (`atmosphere_basis`, `atmosphere_cube`): ~2 K at zenith x
+  airmass, smooth in frequency (index 0 by default), not beamed. Each
+  observing session (default: three strips across the scan at el 41.5 / 32 /
+  41.5 deg, soft overlapping edges) has its own level, plus a weather drift
+  along the scan (Legendre order 1, 10 mK). The templates are the sessions'
+  shares of each pixel x the scan polynomial: 6 amplitudes, in K. Without a
+  beam the foreground absorbs it exactly (tested), so `--atmosphere` refuses
+  to run without one.
+- **Gain** (`ModulatedBasis`, `gain_basis`, `gain_reference`,
+  `deflate_per_pixel`): `gamma(x, nu) x T`, gamma a 1/f process in scan x
+  frequency (the 1/f KL modes, not deflated), T the beamed sky. In the mock T
+  is the true beamed sky; in the fit it is the data's per-pixel projection
+  onto the foreground basis (`--gain-ref data`; `mock` for the truth).
+  Amplitudes are fractional. `--gain-deflate auto` mirrors `--onef-deflate`.
+
+**Injection arms** (laptop, 2026-12-15): Gaussian 1.5 deg beam in mock and
+model, 6 Legendre modes, 12 k-bins, mock seed 0, ONE chain of 80 samples
+each, median over samples 20-79, P(k) over the all-mode truth (beam-visible
+modes make bins 2-4 differ from 1 in the control too -- compare to the
+control, not to 1):
+
+| arm | bin 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| control (nothing injected) | 1.23 | 1.22 | 1.48 | 1.74 | 2.39 | 1.01 | 0.76 | 0.93 |
+| atmosphere, not modelled | 1.28 | 1.21 | 1.52 | 1.75 | 2.39 | 1.01 | 0.76 | 0.93 |
+| atmosphere, `--atmosphere` | 1.53 | 1.35 | 1.77 | 1.85 | 2.56 | 1.25 | 0.91 | 1.01 |
+| gain (1 mK), not modelled | **20.4** | 2.66 | 1.83 | 1.70 | 2.36 | 1.00 | 0.76 | 0.93 |
+| gain, `--gain` | 1.12 | 1.19 | 1.63 | 1.54 | 2.11 | 1.04 | 0.89 | 0.83 |
+| gain, `--onef` only | 1.12 | 1.18 | 1.63 | 1.55 | 2.11 | 1.04 | 0.89 | 0.83 |
+
+What this says, at the depth one short chain per arm allows:
+
+1. **An unmodelled gain error is as damaging as unmodelled 1/f under a
+   beam** (bin 0 20x; the 1/f equivalent was 35x on 2026-11-12), and the
+   block removes it. Gain amplitudes recovered to 1-9% of truth.
+2. **On the mock sky the gain block is the additive 1/f block.** The mock
+   sky is a 3.6 K monopole (mostly CMB) with only 10 mK rms of spatial
+   structure over the 21 x 13.5 deg map, so `gamma x T` is `gamma x
+   constant`: template overlap 0.999, and `--onef` alone gives the same
+   P(k) to two decimals. The block only becomes distinct on a sky with real
+   spatial structure (bright sources, a Galactic gradient) -- and the real
+   L-band sky is likely much more structured than this mock. Not checked
+   here; worth doing before reading anything into gain-vs-1/f comparisons.
+3. **The atmosphere did no damage even unmodelled** with this Gaussian
+   beam: ~0.3 K session steps with 1.5-pixel edges are mostly absorbed by
+   `B Uf f`. Modelling it moved bins 0-2 up 10-25%, within what one 80-sample
+   chain can resolve. Its session levels are not identifiable (the common
+   level sits in `f`'s k_perp = 0 mode; recovered 0.10 / 0.47 / 0.10 K
+   against 1.64 / 1.91 / 1.64 K), but the summed cube is recovered to
+   2.4 mK of 289 mK. Not yet tested with the measured L-band beam, where
+   the smooth ground spill DID need modelling (finding 9).
+
+**A latent bug fixed on the way: the 1/f KL basis was not reproducible
+across processes.** The 1/f covariance is circulant, so its eigenvectors are
+exactly degenerate cos/sin pairs and `eigh` returns any rotation within
+each pair (the "swapped modes" trap noted on 2026-11-14). A mock reloaded
+in another process rebuilt a rotated basis, and even the TRUE `g` left a
+0.67 mK residual against a 1 mK systematic. `_kl_modes` now replaces each
+degenerate group by a basis fixed by its span (`_canonical_eigenvectors`);
+the cross-process residual is 4e-18 K. The span is unchanged, so earlier
+chains are statistically unaffected, but saved 1/f `g` traces from before
+this commit are in an arbitrary rotation of today's basis. An odd number of
+KL modes splits a pair and now warns.
+
+Cost, same machine with five chains sharing 12 cores: control 10 s/sample,
+atmosphere 18-21 s, gain 12-15 s; alone with 4 threads, `--onef` 4.3 s.
+
 ### 2026-11-05 — mock data throughout
 
 - **`imgibbs.mock`** builds every term of the data model from public inputs:
@@ -1768,8 +1845,37 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
     against the signal there (cf. "The `S` step steals from `g`").
     Modelling ground spill alone on the same mock puts bin 0 at 33x after 25
     samples.
-  - Start-scale chains (0.1x / 1x / 10x, 2000 samples) for this
-    configuration are running on ilifu.
+  - **Start-scale test, all three systematics, 2000 samples, burn 300**
+    (ilifu, 2026-11-05/06, seed 1 for all three starts, 17–28 s/sample,
+    median ~85 matvecs). Bins 0–2 reach the same posterior from 0.1x, 1x and
+    10x (max/min of medians 1.012, 1.002, 1.001); bins 3–4 stay where they
+    start (6.1 and 24). Posterior / true: **1.24 (1.03–1.47), 1.05
+    (0.96–1.11), 0.815 (0.76–0.88)**; against the visible-mode truth 1.24,
+    1.03, **1.05**. tau 20–36 in bins 0–2. So the 300-sample notebook's
+    bin 0 tail was burn-in, as read. With all three systematics bin 0
+    settles about 1 sigma high, ~0.4 above the ground-spill-only value (0.86),
+    consistent with the near-degenerate ground-spill/leakage direction
+    trading some power into bin 0.
+  - Longer chains for paper figures (2026-11-06, ilifu job 14573453): same
+    configuration, 5000 samples, burn 500, four independent seeds, started at
+    0.5x / 1x / 2x the expected power and at a flat spectrum with the
+    expected geometric-mean amplitude (`--S-start flat`).
+    Cancelled after ~2.7 h (~300 samples per chain) to move to 12 k-bins;
+    resubmitted as job 14575332 with `--n-kbins 12` (new flag, default 5),
+    otherwise identical. With 12 bins the Fisher forecast gives
+    sigma_P/P <= 0.21 in bins 0–7 (k 0.055–0.64), 0.35 in bin 8, and > 0.7
+    in bins 9–11. Visible-mode / all-mode power per bin: 1.0 (bins 0–3),
+    0.87, 0.78, 0.72, 0.75, 0.90, 0.93, 0.98, 1.0.
+- The PCA comparison's noise subtraction is biased high. The noise-only
+  realisations are cleaned with the data's PCA modes held fixed, but those
+  modes were fitted to the data, noise included, and remove ~1.2% of the
+  data's own noise at k > 0.3 (cleaning the mock's noise with modes from
+  the noise-free cube instead matches the realisations to 0.4%). Since the
+  signal is 2.4% / 0.6% / 0.1% of the cleaned power in bins 2 / 3 / 4, this
+  makes PCA/true 0.46 in bin 2 (mostly this bias, not signal loss) and
+  negative in bins 3–4, which the log plot drops. To fix in the notebook
+  (split-half cross-power, or re-derive the modes per noise realisation)
+  with the 12-bin rerun.
 - Which bins the data can constrain is now estimated per run: a Fisher
   forecast `sigma_P/P` from the per-mode data-to-prior ratio
   `q = <w> |B|^2 P / N`. With the 1.5 deg beam it gives 0.13 / 0.11 / 0.10 /

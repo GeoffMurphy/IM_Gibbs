@@ -55,7 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from imgibbs import (                                          # noqa: E402
     CompositeBasis, kbins_from_crop, groundspill_basis, leakage_basis,
     onef_basis, ripple_wavenumber, gaussian_beam, beam_fwhm, load_beam_table,
-    beam_project,
+    beam_project, atmosphere_basis, gain_basis, gain_reference,
+    deflate_per_pixel,
 )
 from imgibbs.mock import (                                     # noqa: E402
     DEL_NU, DEL_T, MOCK_SHAPE, SYSTEMATICS, T_SYS, _systematic_names,
@@ -65,7 +66,7 @@ from imgibbs.sampler import (                                  # noqa: E402
     legendre_basis, resolve_gs_solve, run_chain, signal_prior,
 )
 
-N_K_BINS = 5                       # ceiling; kbins_from_crop may return fewer
+N_K_BINS = 5                       # default ceiling; kbins_from_crop may return fewer
 
 
 def parse_args():
@@ -96,15 +97,21 @@ def parse_args():
                    help='write the full x sample every N iterations '
                         '(default 1; 0 never). Each is ~6 MB; Pk/F/g traces '
                         'are always written every iteration.')
-    p.add_argument('--S-start', choices=('expected', 'truth'),
+    p.add_argument('--S-start', choices=('expected', 'flat', 'truth'),
                    default='expected',
                    help="starting S. 'expected' (default): the mean HI power "
                         "of --S-start-real independent realisations, i.e. "
                         "the fiducial cosmology, not the realisation in the "
-                        "data. 'truth': the power of the mock's own HI -- the "
+                        "data. 'flat': a constant at the geometric mean of "
+                        "the expected power -- the right amplitude, no shape. "
+                        "'truth': the power of the mock's own HI -- the "
                         "chain starts at the answer, which is how every run "
                         "before 2026-11 started (docs/STATUS.md). Diagnostic "
                         "only, and only with a mock.")
+    p.add_argument('--n-kbins', type=int, default=N_K_BINS,
+                   help=f'most k-bins to use (default {N_K_BINS}); fewer '
+                        'are used if the emptiest bin would hold under 20 '
+                        'modes. Log-spaced from the footprint k_min.')
     p.add_argument('--S-start-real', type=int, default=8,
                    help="realisations averaged for --S-start expected "
                         "(default 8)")
@@ -156,6 +163,11 @@ def parse_args():
                     type=_mock_systematic,
                     help='inject this systematic: ' + ', '.join(SYSTEMATICS)
                          + ', a comma-separated list, or all (default: none)')
+    mk.add_argument('--mock-del-t', type=float, default=DEL_T,
+                    help=f'integration time per voxel, s (default {DEL_T:g}). '
+                         'Sets the radiometer noise of the mock, and the '
+                         'noise variance N the model assumes follows it. '
+                         'With --data .npz, N follows the mock file instead.')
     mk.add_argument('--mock-sys-rms', type=float, default=None,
                     help='rms of each injected systematic, K (default '
                          '1e-3, about the HI rms)')
@@ -229,6 +241,16 @@ def parse_args():
                    help='sample a 1/f block: the leading KL modes of a 1/f '
                         'covariance, with the foreground span deflated out '
                         '(imgibbs.onef_basis) -- the part f cannot absorb')
+    o.add_argument('--onef-deflate', choices=('auto', 'on', 'off'),
+                   default='auto',
+                   help='project the foreground span out of the 1/f '
+                        'templates. auto (the default): on without a beam, '
+                        'off with one. ~99%% of an injected 1/f lies inside '
+                        'the foreground span; without a beam f absorbs it, '
+                        'but the 1/f is not beamed and B Uf f cannot, and '
+                        'deflating then put 35x the H I power into the '
+                        'lowest of 12 bins (docs/STATUS.md). Same mechanism '
+                        'as --gs-smooth.')
     o.add_argument('--onef-prior', type=float, default=1e-2,
                    help='prior std on each 1/f amplitude, K (default 1e-2)')
     o.add_argument('--leakage', action='store_true',
@@ -239,6 +261,42 @@ def parse_args():
                         'ripple period, not sampled.')
     o.add_argument('--leak-prior', type=float, default=1e-2,
                    help='prior std on each leakage amplitude, K (default 1e-2)')
+    a = p.add_argument_group(
+        'atmosphere and multiplicative gain',
+        'Two more blocks in the same g. The atmosphere is spectrally smooth '
+        'and unbeamed: without a beam the foreground absorbs it, so it is '
+        'only modelled with one. The gain block is a fractional gain error '
+        'gamma times a reference sky (imgibbs.ModulatedBasis).')
+    a.add_argument('--atmosphere', action='store_true',
+                   help='sample an atmosphere block: session strips x scan '
+                        'polynomial x one smooth spectrum (needs a beam)')
+    a.add_argument('--atm-sessions', type=int, default=3,
+                   help='observing sessions (strips across the scan) in the '
+                        'model (default 3, as the mock)')
+    a.add_argument('--atm-order', type=int, default=1,
+                   help='polynomial order of the weather drift along the scan '
+                        '(default 1)')
+    a.add_argument('--atm-index', type=float, default=0.0,
+                   help='spectral index of the atmosphere (default 0)')
+    a.add_argument('--atm-prior', type=float, default=10.0,
+                   help='prior std on each atmosphere amplitude, K (default '
+                        '10: the level is ~3 K, like the smooth spill)')
+    a.add_argument('--gain', action='store_true',
+                   help='sample a multiplicative gain block: 1/f KL modes '
+                        'in scan x frequency, times a reference sky')
+    a.add_argument('--gain-ref', choices=('data', 'mock'), default='data',
+                   help='the reference sky: data = the per-pixel '
+                        'foreground-basis projection of the data (default); '
+                        'mock = the true beamed sky (diagnostic)')
+    a.add_argument('--gain-deflate', choices=('auto', 'on', 'off'),
+                   default='auto',
+                   help='remove from the gain templates what the foreground '
+                        'model can fit: per pixel without a beam, B Uf with '
+                        'one. auto (the default): on without a beam, off '
+                        'with one, as --onef-deflate')
+    a.add_argument('--gain-prior', type=float, default=1e-2,
+                   help='prior std on each gain amplitude, FRACTIONAL '
+                        '(default 1e-2)')
     bm = p.add_argument_group(
         'beam',
         'Convolve the sky (signal and foreground) with a chromatic Gaussian '
@@ -312,7 +370,7 @@ def load_data(args):
         mock = make_mock(shape=tuple(args.mock_shape), seed=args.mock_seed,
                          beam_fwhm=args.mock_beam_fwhm,
                          systematic=args.mock_systematic,
-                         sys_kwargs=sys_kwargs)
+                         sys_kwargs=sys_kwargs, del_t=args.mock_del_t)
         os.makedirs(args.out, exist_ok=True)
         mock.save(os.path.join(args.out, 'mock.npz'))
         print(mock.summary())
@@ -352,7 +410,7 @@ def main():
         w = np.ones(np.prod(shape))
 
     sig_k, idxs, kbin_meta = kbins_from_crop(data_cube, box_dims,
-                                            max_bins=N_K_BINS)
+                                            max_bins=args.n_kbins)
 
     # Starting S: the expected power under the fiducial cosmology, from
     # realisations independent of the one in the data.
@@ -363,6 +421,8 @@ def main():
     else:
         pk0, pk0_std = expected_hi_power(grid, sig_k, idxs,
                                          n_real=args.S_start_real)
+        if args.S_start == 'flat':
+            pk0 = np.full_like(pk0, np.exp(np.mean(np.log(pk0))))
     pk0 = pk0 * args.S_start_scale
     S = signal_prior(pk0, idxs, kbin_meta['dc_index'])
     print(f'S start      : {args.S_start} x {args.S_start_scale:g}, '
@@ -447,7 +507,8 @@ def main():
     # finding 9 of 'The beam in the MODEL'). Projecting that part out leaves
     # what the model can fit unchanged and removes that near-null direction,
     # though not the one against B Us s. Integrating g out removes both.
-    gs_solve = (None if not (args.groundspill or args.onef or args.leakage)
+    gs_solve = (None if not (args.groundspill or args.onef or args.leakage
+                             or args.atmosphere or args.gain)
                 else resolve_gs_solve(args.gs_solve, beam))
     if gs_smooth and beam is not None and gs_solve == 'joint':
         sys_basis = beam_project(sys_basis, beam.full_transfer(), evecs,
@@ -460,13 +521,18 @@ def main():
     blocks, priors, names = [], [], []
     if sys_basis is not None:
         blocks, priors, names = [sys_basis], [G], ['groundspill']
+    onef_deflate = None
     if args.onef:
-        b, _ = onef_basis(grid.freqs, shape, fg_basis=evecs)
+        onef_deflate = (args.onef_deflate == 'on'
+                        or (args.onef_deflate == 'auto' and beam is None))
+        b, _ = onef_basis(grid.freqs, shape,
+                          fg_basis=evecs if onef_deflate else None)
         blocks.append(b)
         priors.append(np.full(b.n_params, args.onef_prior ** 2))
         names.append('onef')
         print(f'1/f          : {b.n_params} params ({b.n_s} scan x {b.n_t} '
-              f'spectral KL modes, foreground span deflated), prior std '
+              f'spectral KL modes, foreground span '
+              f'{"deflated" if onef_deflate else "kept"}), prior std '
               f'{args.onef_prior:g} K')
     if args.leakage:
         b = leakage_basis(grid.freqs, shape, rm=args.leak_rm)
@@ -476,6 +542,43 @@ def main():
         print(f'leakage      : {b.n_params} params ({b.n_s} spatial x '
               f'{b.n_t} spectral), RM {args.leak_rm:g} rad m^-2, prior std '
               f'{args.leak_prior:g} K')
+    if args.atmosphere:
+        if beam is None:
+            raise SystemExit('--atmosphere needs a beam: the atmosphere is '
+                             'smooth in frequency, so without one the '
+                             'foreground block absorbs it pixel by pixel and '
+                             'the block is degenerate with f')
+        b = atmosphere_basis(grid.freqs, shape, n_sessions=args.atm_sessions,
+                             order=args.atm_order, index=args.atm_index)
+        blocks.append(b)
+        priors.append(np.full(b.n_params, args.atm_prior ** 2))
+        names.append('atmosphere')
+        print(f'atmosphere   : {b.n_params} params ({args.atm_sessions} '
+              f'sessions x scan order {args.atm_order}), prior std '
+              f'{args.atm_prior:g} K')
+    gain_deflate = None
+    if args.gain:
+        if args.gain_ref == 'mock':
+            if mock is None:
+                raise SystemExit('--gain-ref mock needs a mock')
+            ref = mock.sky * mock.mask
+        else:
+            ref = gain_reference(data_cube, evecs)
+        b, _ = gain_basis(grid.freqs, shape, ref)
+        gain_deflate = (args.gain_deflate == 'on'
+                        or (args.gain_deflate == 'auto' and beam is None))
+        if gain_deflate:
+            b = (deflate_per_pixel(b, evecs) if beam is None else
+                 beam_project(b, beam.full_transfer(), evecs,
+                              rows=range(b.n_t)))
+        blocks.append(b)
+        priors.append(np.full(b.n_params, args.gain_prior ** 2))
+        names.append('gain')
+        print(f'gain         : {b.n_params} params ({b.n_s} scan x {b.n_t} '
+              f'spectral KL modes) x {args.gain_ref} reference sky '
+              f'(mean {ref[ref != 0].mean():.3f} K), '
+              + ('' if gain_deflate else 'not ')
+              + f'deflated, prior std {args.gain_prior:g} (fractional)')
     if len(blocks) > 1:
         sys_basis = CompositeBasis(blocks, names)
         G = np.concatenate(priors)
@@ -494,18 +597,22 @@ def main():
     # ------------------------------------------------------------------
     # Noise
     # ------------------------------------------------------------------
-    N = (T_SYS**2) / (DEL_NU * DEL_T)
-    print(f'noise        : T_sys {T_SYS:g} K, channel {DEL_NU/1e6:.6f} MHz, '
+    # The model's noise follows the mock it samples; a plain cube is assumed
+    # to have the default radiometer noise.
+    del_t = (float(mock.config['del_t']) if mock is not None else DEL_T)
+    N = (T_SYS**2) / (DEL_NU * del_t)
+    print(f'noise        : T_sys {T_SYS:g} K, t {del_t:g} s, '
+          f'channel {DEL_NU/1e6:.6f} MHz, '
           f'N = {N:.4e} K^2')
 
     burn = args.burn if args.burn is not None else args.n_samples // 4
     config = {'shape': list(shape), 'box_dims': list(box_dims),
               'n_modes': n_modes, 'n_samples': args.n_samples,
-              'T_sys': T_SYS, 'del_nu_Hz': DEL_NU, 'del_t_s': DEL_T,
+              'T_sys': T_SYS, 'del_nu_Hz': DEL_NU, 'del_t_s': del_t,
               'tol': args.tol, 'seed': args.seed, 'flagging': flagging,
               'burn': burn,
               'S_start': args.S_start, 'S_start_scale': args.S_start_scale,
-              'S_start_pk': pk0.tolist(),
+              'n_kbins_max': args.n_kbins, 'S_start_pk': pk0.tolist(),
               'true_pk': (None if mock is None else
                           binned_power(mock.hi, sig_k, idxs).tolist()),
               'fix_S': bool(args.fix_S),
@@ -524,9 +631,19 @@ def main():
               'sys_blocks': names,
               'onef': bool(args.onef),
               'onef_prior_K': args.onef_prior if args.onef else None,
+              'onef_deflate': onef_deflate,
               'leakage': bool(args.leakage),
               'leak_rm': args.leak_rm if args.leakage else None,
               'leak_prior_K': args.leak_prior if args.leakage else None,
+              'atmosphere': bool(args.atmosphere),
+              'atm_sessions': args.atm_sessions if args.atmosphere else None,
+              'atm_order': args.atm_order if args.atmosphere else None,
+              'atm_index': args.atm_index if args.atmosphere else None,
+              'atm_prior_K': args.atm_prior if args.atmosphere else None,
+              'gain': bool(args.gain),
+              'gain_ref': args.gain_ref if args.gain else None,
+              'gain_deflate': gain_deflate,
+              'gain_prior_frac': args.gain_prior if args.gain else None,
               'gs_smooth_prior_K': (args.gs_smooth_prior
                                     if args.groundspill and gs_smooth
                                     else None),

@@ -31,6 +31,9 @@ from .systematics import (
     groundspill_cube, lambda_squared, leakage_basis, onef_basis,
     onef_covariance, period_scan, poly2d_templates, realise, ripple_wavenumber,
     scan_templates, spectral_templates, spillover_envelope,
+    ATM_ELEVATIONS, T_ATM_ZENITH, ModulatedBasis, airmass,
+    atmosphere_basis, atmosphere_cube, atmosphere_spectrum,
+    deflate_per_pixel, gain_basis, gain_reference, session_fractions,
 )
 from .beam import (
     FWHM_TO_SIGMA, Beam, beam_fwhm, chromatic_leakage, gaussian_beam,
@@ -75,6 +78,9 @@ __all__ = [
     'leakage_basis', 'faraday_templates', 'lambda_squared', 'poly2d_templates',
     'onef_basis', 'onef_covariance', 'best_fit_amplitudes', 'realise',
     'RM_DEFAULT', 'C_M_MHZ', 'deflate_foreground',
+    'ModulatedBasis', 'gain_basis', 'gain_reference', 'deflate_per_pixel',
+    'atmosphere_basis', 'atmosphere_cube', 'atmosphere_spectrum',
+    'session_fractions', 'airmass', 'ATM_ELEVATIONS', 'T_ATM_ZENITH',
     'Beam', 'gaussian_beam', 'beam_fwhm', 'chromatic_leakage', 'FWHM_TO_SIGMA',
     'tabulated_beam', 'load_beam_table', 'radial_transfer',
     'grid_beam', 'read_beam_profiles',
