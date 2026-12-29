@@ -94,6 +94,33 @@ def test_gain_reference_is_zero_where_flagged(grid):
     assert np.allclose(ref[5:].mean(), 3.5, atol=0.01)
 
 
+def test_gain_reference_ignores_flagged_channels():
+    # A sky that is exactly in the foreground span, with whole channels
+    # flagged in some pixels: the reference must reproduce it on every
+    # unflagged voxel, not fit the zeros as data.
+    rng = np.random.default_rng(4)
+    U = legendre_basis(SHAPE[2], 4)
+    npix = SHAPE[0] * SHAPE[1]
+    sky = (rng.normal(size=(npix, 4)) * [3.5, 0.3, 0.1, 0.05]) @ U
+    d = sky.copy()
+    d[:, rng.choice(SHAPE[2], 2, replace=False)] = 0.0      # every pixel
+    d[: npix // 3, rng.choice(SHAPE[2], 4, replace=False)] = 0.0
+    d[-5:] = 0.0                                             # fully flagged
+    ref = gain_reference(d.reshape(SHAPE), U).reshape(npix, -1)
+    keep = d != 0
+    assert np.allclose(ref[keep], sky[keep], rtol=0, atol=1e-10)
+    assert np.all(ref[~keep] == 0)
+
+
+def test_gain_reference_unchanged_without_flags():
+    rng = np.random.default_rng(5)
+    U = legendre_basis(SHAPE[2], 4)
+    d = rng.normal(3.5, 0.1, SHAPE)
+    d2 = d.reshape(-1, SHAPE[2])
+    assert np.allclose(gain_reference(d, U).reshape(d2.shape),
+                       (d2 @ U.T) @ U, rtol=0, atol=1e-12)
+
+
 def test_marginal_noise_takes_a_modulated_basis(grid):
     basis, _ = _gain(grid)
     W = np.full(int(np.prod(SHAPE)), 2.0)

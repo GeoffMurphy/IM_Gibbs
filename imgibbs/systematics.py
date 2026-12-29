@@ -1142,16 +1142,31 @@ class ModulatedBasis:
 def gain_reference(data_cube, fg_basis):
     """A reference sky for :class:`ModulatedBasis`, from the data alone.
 
-    The per-pixel projection of the data onto the (orthonormal) foreground
-    basis: the beamed foreground plus whatever of the HI, noise and
-    systematics is smooth in frequency. Flagged voxels stay zero, so the
-    template is zero wherever the data carry no weight.
+    The per-pixel least-squares fit of the data's unflagged channels with
+    the (orthonormal) foreground basis: the beamed foreground plus whatever
+    of the HI, noise and systematics is smooth in frequency. Flagged voxels
+    (exactly zero) are left out of the fit and stay zero in the result, so
+    the template is zero wherever the data carry no weight.
+
+    A pixel with no flagged channels gets the plain projection
+    ``d E^T E``. Projecting a partly flagged pixel that way would fit the
+    zeros as data and pull the reference down (by ~5% with 5% of channels
+    flagged), and with it the gain template; a weighted fit avoids that. A
+    pixel with fewer unflagged channels than basis modes gets the
+    minimum-norm fit (pseudo-inverse).
     """
     d = np.asarray(data_cube, dtype=float)
     d2 = d.reshape(-1, d.shape[-1])
-    fg_basis = np.asarray(fg_basis, dtype=float)
-    ref = (d2 @ fg_basis.T) @ fg_basis
-    return np.where(d2 != 0, ref, 0.0).reshape(d.shape)
+    E = np.asarray(fg_basis, dtype=float)
+    w = d2 != 0
+    coef = d2 @ E.T                           # exact where nothing is flagged
+    part = np.flatnonzero(~w.all(axis=1) & w.any(axis=1))
+    if part.size:
+        wp = w[part].astype(float)
+        G = np.einsum('az,pz,bz->pab', E, wp, E)
+        coef[part] = np.einsum('pab,pb->pa', np.linalg.pinv(G, hermitian=True),
+                               (wp * d2[part]) @ E.T)
+    return np.where(w, coef @ E, 0.0).reshape(d.shape)
 
 
 def deflate_per_pixel(basis, fg_basis):
