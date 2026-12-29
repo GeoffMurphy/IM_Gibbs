@@ -7,20 +7,28 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=32GB
-#SBATCH --time=72:00:00
-#SBATCH --array=0-9
+#SBATCH --time=6-00:00:00
+#SBATCH --array=0-7
 
 # The first multi-dish run: one mock, four arms, as an array.
 #
 #   sbatch scripts/submit_multidish.sh
-#   N_DISH=8 N_SAMPLES=20 sbatch --array=0-9 --time=02:00:00 scripts/submit_multidish.sh   # smoke test
+#   N_DISH=8 N_SAMPLES=20 sbatch --time=02:00:00 scripts/submit_multidish.sh   # smoke test
 #
 #   task  arm        what
 #   0     A_joint    identical dishes, joint fit        } must agree: the
 #   1     A_avg      identical dishes, averaged map     } exactness control
+#                    (no systematics in these two; see A_SYS below)
 #   2-5   B_{x0.5,x1,x2,flat}  joint, each dish's own beam (4 chains)
 #   6-7   C_{x1,flat}          joint, array-mean beam for every dish
 #   8-9   D_{x1,flat}          averaged map, one-dish sampler (the baseline)
+#
+# D is left out of the default array: it stalls. Each dish's systematics
+# differ from the array mean by tens of mK, so the plain average switches
+# wherever one dish is flagged (54 mK rms, 250-5000x the HI power in every
+# bin), which no template fits; the one-dish solver then diverges. A
+# common-mask average is in the templates' span but still does not converge
+# (2026-12-18, not chased). Run it explicitly with --array=8-9.
 #
 # Every arm builds the same mock from --mock-seed (the A arms its identical
 # variant), so nothing is shared on disk. Environment variables:
@@ -34,8 +42,10 @@
 #   MODEL      systematics modelled (default: same as injected)
 #   EXTRA      anything else for run_multidish.py
 #
-# Cost (laptop, 12 cores; Ilifu will differ): 8 dishes 79 s/sample, so 2000
-# samples ~44 h; the summed foreground block takes ~4 min to build once.
+# Cost: 8 dishes 79 s/sample on the laptop (12 cores). On Ilifu (16 cpus,
+# job 14842323) the first 20 samples took 90-190 s each (median 57-158
+# matvecs a solve), so 2000 samples can exceed 72 h: 6 days requested (Main
+# allows 14). The summed foreground block takes ~2 min to build once.
 # Memory peaks at 5.5 GB for 4 dishes and 9.0 GB for 8 (22 amplitudes per
 # dish); 32 GB leaves room. 16 dishes would be ~160 s/sample and ~16 GB:
 # beyond 72 h at 2000 samples.
@@ -69,11 +79,20 @@ export MKL_NUM_THREADS=1
 SYS=${SYS:-groundspill,onef,leakage,gain}
 MODEL=${MODEL:-same}
 A_SAMPLES=$(( N_SAMPLES < 200 ? N_SAMPLES : 200 ))
+# The A arms carry no systematics. They check the joint machinery (summed
+# foreground block, beams, S step) against the averaged map. With systematics
+# they do not: per-dish amplitudes on identical dishes are a different model
+# (the average of 8 independent priors is 8x tighter) and left 7/8 of the
+# amplitudes fixed by the prior alone, which stalled the solve; shared blocks
+# are the same model but stall on the shared smooth spill (Ilifu job
+# 14842323 and local tests, 2026-12-23). The shared-block algebra is checked
+# by tests/test_multidish.py instead.
+A_SYS="--mock-systematic= --model-systematic none"
 COMMON="6 --n-dish ${N_DISH} --mock-seed 0 --n-kbins 12 --mock-systematic ${SYS} --model-systematic ${MODEL}"
 
 case ${TASK} in
-  0) TAG=A_joint;   ARGS="--mock-identical --fit joint   --n-samples ${A_SAMPLES} --seed 11" ;;
-  1) TAG=A_avg;     ARGS="--mock-identical --fit average --n-samples ${A_SAMPLES} --seed 11" ;;
+  0) TAG=A_joint;   ARGS="--mock-identical --fit joint   ${A_SYS} --n-samples ${A_SAMPLES} --seed 11" ;;
+  1) TAG=A_avg;     ARGS="--mock-identical --fit average ${A_SYS} --n-samples ${A_SAMPLES} --seed 11" ;;
   2) TAG=B_x0.5;    ARGS="--fit joint --beam-model dish --S-start-scale 0.5 --seed 101 --n-samples ${N_SAMPLES}" ;;
   3) TAG=B_x1;      ARGS="--fit joint --beam-model dish --S-start-scale 1   --seed 102 --n-samples ${N_SAMPLES}" ;;
   4) TAG=B_x2;      ARGS="--fit joint --beam-model dish --S-start-scale 2   --seed 103 --n-samples ${N_SAMPLES}" ;;
