@@ -55,8 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from imgibbs import (                                          # noqa: E402
     CompositeBasis, kbins_from_crop, groundspill_basis, leakage_basis,
     onef_basis, ripple_wavenumber, gaussian_beam, beam_fwhm, load_beam_table,
-    beam_project, beam_project_all, atmosphere_basis, gain_basis,
-    gain_reference, deflate_per_pixel,
+    beam_project, atmosphere_basis, gain_basis, gain_reference,
+    deflate_per_pixel,
 )
 from imgibbs.mock import (                                     # noqa: E402
     DEL_NU, DEL_T, MOCK_SHAPE, SYSTEMATICS, T_SYS, _systematic_names,
@@ -294,13 +294,6 @@ def parse_args():
                         'model can fit: per pixel without a beam, B Uf with '
                         'one. auto (the default): on without a beam, off '
                         'with one, as --onef-deflate')
-    a.add_argument('--beam-project', choices=('off', 'on'), default='off',
-                   help='project B Uf out of EVERY systematic template '
-                        '(imgibbs.beam_project_all), after the blocks are '
-                        'built. Needs a beam; exact (f takes what is '
-                        'removed). Cures the solve that stalls with flagged '
-                        'channels and several blocks, gain especially '
-                        '(docs/STATUS.md, 2026-12-30)')
     a.add_argument('--gain-prior', type=float, default=1e-2,
                    help='prior std on each gain amplitude, FRACTIONAL '
                         '(default 1e-2)')
@@ -598,12 +591,6 @@ def main():
                       f'{ov[i, j]:.3f}{note}')
     elif blocks:
         sys_basis, G = blocks[0], priors[0]
-    if args.beam_project == 'on' and sys_basis is not None:
-        if beam is None:
-            raise SystemExit('--beam-project needs a beam (without one, use '
-                             'the --*-deflate options)')
-        sys_basis = beam_project_all(sys_basis, beam.full_transfer(), evecs)
-        print('               every template: B Uf projected out')
     if gs_solve is not None:
         print(f'g solve      : {gs_solve}, {sys_basis.n_params} amplitudes')
 
@@ -629,7 +616,6 @@ def main():
               'true_pk': (None if mock is None else
                           binned_power(mock.hi, sig_k, idxs).tolist()),
               'fix_S': bool(args.fix_S),
-              'beam_project': args.beam_project,
               'groundspill': bool(args.groundspill),
               'gs_period_MHz': args.gs_period if args.groundspill else None,
               'gs_harmonics': args.gs_harmonics if args.groundspill else None,

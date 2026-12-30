@@ -27,8 +27,8 @@ from scipy.sparse.linalg import LinearOperator, lgmres
 from imgibbs import (
     FWHM_TO_SIGMA, Beam, beam_fwhm, chromatic_leakage, construct_A,
     construct_b, construct_preconditioner, gaussian_beam, groundspill_basis,
-    beam_project, beam_project_all, project_out_beamed, MarginalNoise, Us,
-    Uf, rfft_adjoint_weight, CompositeBasis, leakage_basis,
+    beam_project, project_out_beamed, MarginalNoise, Us, Uf,
+    rfft_adjoint_weight,
 )
 
 SHAPE = (8, 6, 16)
@@ -668,33 +668,6 @@ def test_beam_project_keeps_unselected_templates_and_is_a_true_basis():
     assert np.isclose(tb.apply(g) @ y, (g * tb.adjoint(y)).sum(), rtol=1e-12)
     explicit = np.array([tb.apply(e) for e in np.eye(tb.n_params)])
     assert np.allclose(tb.gram(), explicit @ explicit.T)
-
-
-def test_beam_project_all_projects_every_block_and_keeps_the_span():
-    """Every template of every block loses exactly its ``B Uf``-fittable
-    part: nothing fittable is left, and everything removed was fittable, so
-    with one map the model can fit the same data as before."""
-    beam, evecs = chromatic(index=2.0), legendre_basis(SHAPE[2], N_MODES)
-    T = beam.full_transfer()
-    comp = CompositeBasis([smooth_basis(), leakage_basis(FREQS, SHAPE)],
-                          ['groundspill', 'leakage'])
-    out = beam_project_all(comp, T, evecs)
-    assert isinstance(out, CompositeBasis)
-    assert out.names == comp.names and out.n_params == comp.n_params
-    for p0, p1 in zip(comp.parts, out.parts):
-        assert p1.g_shape == p0.g_shape
-        for e in np.eye(p0.n_params):
-            e = e.reshape(p0.g_shape)
-            t0, t1 = p0.cube(e), p1.cube(e)
-            scale = np.abs(t0).max()
-            assert np.abs(project_out_beamed(t1, T, evecs) - t1).max() \
-                < 1e-12 * scale
-            assert np.abs(project_out_beamed(t0 - t1, T, evecs)).max() \
-                < 1e-12 * scale
-    # A single (non-composite) basis comes back as one TemplateBasis.
-    one = beam_project_all(smooth_basis(), T, evecs)
-    assert not isinstance(one, CompositeBasis)
-    assert one.n_params == smooth_basis().n_params
 
 
 # ---------------------------------------------------------------------------

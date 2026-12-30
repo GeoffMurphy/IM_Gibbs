@@ -25,7 +25,7 @@ from .kbins import (
 from .systematics import (
     C_M_MHZ, ENVELOPE_INDEX, RIPPLE_PERIOD_MHZ, RM_DEFAULT, T_GROUND,
     CompositeBasis, SystematicBasis, TemplateBasis, beam_project,
-    beam_project_all, best_fit_amplitudes,
+    best_fit_amplitudes,
     deflate_foreground, project_out_beamed,
     faraday_templates, groundspill_basis,
     groundspill_cube, lambda_squared, leakage_basis, onef_basis,
@@ -72,7 +72,6 @@ __all__ = [
     'rfft_adjoint_weight',
     'signal_covariance_sampler', 'foreground_covariance_sampler',
     'CompositeBasis', 'SystematicBasis', 'TemplateBasis', 'beam_project',
-    'beam_project_all',
     'project_out_beamed', 'groundspill_basis', 'groundspill_cube',
     'spectral_templates', 'scan_templates', 'spillover_envelope',
     'ripple_wavenumber', 'period_scan',

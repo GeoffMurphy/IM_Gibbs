@@ -59,7 +59,6 @@ from imgibbs.multidish import (                                # noqa: E402
     model_systematics, run_multidish_chain,
 )
 from imgibbs.sampler import legendre_basis, signal_prior      # noqa: E402
-from imgibbs.systematics import beam_project_all             # noqa: E402
 
 
 def parse_args():
@@ -105,12 +104,6 @@ def parse_args():
                    help="std of each dish's own smooth spill, K")
     p.add_argument('--fg-dense-modes', type=int, default=3)
     p.add_argument('--beam-threshold', type=float, default=1e-3)
-    p.add_argument('--beam-project', choices=('off', 'on'), default='off',
-                   help='project B Uf out of every systematic template '
-                        '(imgibbs.beam_project_all). Cures the one-map solve '
-                        'that stalls with flagged channels and the four '
-                        'blocks. Exact with one map: --fit average, or '
-                        '--fit joint with --n-dish 1')
     p.add_argument('--save-x-every', type=int, default=0)
     p.add_argument('--save-mock', action='store_true',
                    help='write mock.npz (n_dish x 3 cubes; ~200 MB at 16 '
@@ -238,16 +231,9 @@ def main():
 
     t0 = time.time()
     if args.fit == 'joint':
-        if args.beam_project == 'on' and mm.n_dish > 1:
-            raise SystemExit('--beam-project on is exact only with one map: '
-                             'with several dishes f is shared and each has '
-                             'its own beam (docs/STATUS.md, 2026-12-15)')
         for d in dishes:
             d.sys_basis, d.G = model_systematics(model_names, grid, d.cube,
                                                  evecs, priors=dish_priors)
-            if args.beam_project == 'on' and d.sys_basis is not None:
-                d.sys_basis = beam_project_all(
-                    d.sys_basis, d.beam.full_transfer(), evecs)
         shared = (model_systematics(shared_names, grid, dbar, evecs,
                                     priors=shared_priors)
                   if shared_names else None)
@@ -272,12 +258,8 @@ def main():
                                         + list(shared_names or [])))
                      or None)
         basis, G = model_systematics(all_names, grid, dbar, evecs)
-        if args.beam_project == 'on' and basis is not None:
-            basis = beam_project_all(basis, beam.full_transfer(), evecs)
         print(f'model        : averaged map, noise-weighted mean beam, '
-              f'systematics {all_names}'
-              + (', B Uf projected out' if args.beam_project == 'on'
-                 else ''))
+              f'systematics {all_names}')
         chain = run_chain(
             dbar, w_bar, evecs, S, sig_k, idxs, meta['dc_index'], N_bar,
             args.n_samples, tol=args.tol, seed=args.seed, sys_basis=basis,

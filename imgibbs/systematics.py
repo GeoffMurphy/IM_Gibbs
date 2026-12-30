@@ -629,31 +629,6 @@ def beam_project(basis, transfer, fg_basis, rows, min_transfer=1e-3):
                          g_shape=basis.g_shape)
 
 
-def beam_project_all(basis, transfer, fg_basis, min_transfer=1e-3):
-    """Every template of ``basis`` (each block of a composite) with ``B Uf``
-    projected out (:func:`beam_project` on all rows).
-
-    The cure for the one-map solve that stalls when channels are flagged and
-    several blocks are modelled (ground spill, 1/f, leakage, gain): each is
-    nearly reproducible by ``B Uf f`` or by another block through it, and the
-    preconditioner's Woodbury correction is not exact under flags. With the
-    ``B Uf``-fittable parts gone the near-degeneracies go with them
-    (docs/STATUS.md, 2026-12-30). Exact for ONE map -- what was removed lies
-    in the span of ``B Uf`` on the full grid, so ``f`` takes it, mask or
-    not. Not with several dishes sharing ``f`` (each has its own beam).
-
-    Returns a :class:`TemplateBasis`, or a :class:`CompositeBasis` of them
-    with the same block names.
-    """
-    composite = isinstance(basis, CompositeBasis)
-    parts = basis.parts if composite else [basis]
-    out = [beam_project(p, transfer, fg_basis,
-                        rows=range(int(np.prod(p.g_shape))),
-                        min_transfer=min_transfer)
-           for p in parts]
-    return CompositeBasis(out, basis.names) if composite else out[0]
-
-
 def groundspill_basis(freqs, shape, period=RIPPLE_PERIOD_MHZ, n_harmonics=1,
                       order=1, scan_axis=0, beta=ENVELOPE_INDEX,
                       include_smooth=False, fg_basis=None):
