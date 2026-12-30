@@ -136,6 +136,11 @@ def parse_args():
     m.add_argument('--mock-identical', action='store_true',
                    help='identical dishes (the exactness control)')
     m.add_argument('--width-scatter', type=float, default=0.01)
+    m.add_argument('--tsys-scatter', type=float, default=0.1,
+                   help='fractional scatter of each dish\'s noise rms; 0 '
+                        'gives a one-dish mock exactly the combined '
+                        'sensitivity (with 0.1 and seed 0 a lone dish draws '
+                        '0.83, 8 dishes combine to 0.99)')
     m.add_argument('--ripple-scatter', type=float, default=0.5)
     m.add_argument('--channel-frac', type=float, default=0.05)
     m.add_argument('--drop-rows', type=int, default=3)
@@ -186,7 +191,7 @@ def main():
         del_t=args.mock_del_t, width_scatter=args.width_scatter,
         ripple_scatter=args.ripple_scatter, channel_frac=args.channel_frac,
         drop_rows=args.drop_rows, drop_frac=args.drop_frac,
-        spill_scatter=args.spill_scatter,
+        spill_scatter=args.spill_scatter, tsys_scatter=args.tsys_scatter,
         identical=args.mock_identical)
     print(mm.summary())
     print(f'mock built   : {time.time() - t0:.0f} s; FFT workers '
