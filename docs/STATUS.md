@@ -1704,8 +1704,13 @@ are left out.
 | 6 | 0.452 | 0.81 [0.71, 0.96] | 0.76 [0.65, 0.88] | 0.88 [0.77, 1.04] | 0.59 [0.45, 0.79] |
 | 7 | 0.643 | 0.75 [0.67, 0.86] | 0.72 [0.62, 0.87] | 0.75 [0.67, 0.86] | 1.33 [0.93, 1.65] |
 
-(S started at the expected power, `x1`; the `flat` starts agree.) Medians
-of every run:
+(S started at the expected power, `x1`; the `flat` starts agree.)
+
+![P(k)/truth, bins 0-7. Left: joint fit against the averaged map, same mock, no flags. Right: the joint fit with and without flags, and one dish at 2x the noise rms.](figures/multidish_pk_x1.png)
+
+`figures/multidish_pk_x1.png` (above) and `figures/multidish_pk_flat.png`,
+with PDFs beside them; error bars are the 16-84% interval. Medians of every
+run:
 
 | run | n | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | max R-hat, bins 0-5 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -1797,7 +1802,8 @@ baseline B 35-38 h (64-67 s/sample, median 54 matvecs per solve), D 14-22 h
 then `multidish_figure.py pk.json --prior x1` (or `flat`) writes
 `multidish_pk_<prior>.{png,pdf}`: joint against average without flags, and
 the joint fit with and without flags against one dish. The trace files
-stay on ilifu; the JSON for all 16 runs is ~30 kB.
+stay on ilifu; the JSON for all 16 runs is ~30 kB and is not committed.
+The figures in `docs/figures/` were made this way.
 
 **Open:** a fair one-dish comparison at `--mock-del-t 1000`; making the
 one-map solver converge with flagged channels and all four blocks (project
