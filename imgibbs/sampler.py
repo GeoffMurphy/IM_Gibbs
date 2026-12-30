@@ -67,6 +67,18 @@ def signal_prior(pk, idxs, dc_index):
     return S
 
 
+# LGMRES Krylov space per restart: inner iterations and augmentation vectors.
+# SciPy's defaults (30, 3) stagnate on the one-map solve with flagged
+# channels and the four systematic blocks (ground spill, 1/f, leakage, gain):
+# the residual sat at 1e-5 for 150 restarts and never reached tol. A larger
+# space converges in 2-3 restarts (docs/STATUS.md, 2026-12-30). It costs
+# memory, one vector of the solve's length per inner iteration (~6.5 MB on
+# the (70, 45, 250) grid), and a little orthogonalisation; the matvecs, not
+# these, dominate.
+INNER_M = 150
+OUTER_K = 10
+
+
 def resolve_gs_solve(gs_solve, beam):
     """``'auto'`` integrates the systematic out under a beam, else joint."""
     if gs_solve != 'auto':
@@ -103,6 +115,7 @@ def run_chain(data_cube, w, evecs, S, sig_k, idxs, dc_index, N, n_samples,
               fg_dense_modes=3, fg_beam_groups=5, fg_refresh=20,
               f_prior_mean='auto', fix_S=False, mean_from=0,
               sample_dir=None, suffix='', save_x_every=1, save_S=False,
+              maxiter=1000, inner_m=INNER_M, outer_k=OUTER_K,
               progress=True, log=print):
     """Run one Gibbs chain.
 
@@ -123,6 +136,9 @@ def run_chain(data_cube, w, evecs, S, sig_k, idxs, dc_index, N, n_samples,
     n_samples : int
     tol : float
         LGMRES relative tolerance. A sampling parameter, not just a speed one.
+    maxiter, inner_m, outer_k : int
+        LGMRES outer iterations per solve, and its Krylov space per restart
+        (inner iterations, augmentation vectors). See :data:`INNER_M`.
     seed : int, optional
         Seeds NumPy's global generator before the first draw.
     sys_basis, G :
@@ -312,7 +328,8 @@ def run_chain(data_cube, w, evecs, S, sig_k, idxs, dc_index, N, n_samples,
         M_inv = LinearOperator((total_len, total_len), matvec=precond_apply)
         n_mv = A_calls[0]
         x, exit_code = lgmres(L, b.flatten(), x0=x0, rtol=tol, atol=0,
-                              M=M_inv)
+                              M=M_inv, maxiter=maxiter, inner_m=inner_m,
+                              outer_k=outer_k)
         matvecs.append(A_calls[0] - n_mv)
         if exit_code != 0:
             log(f'  [{rr}] lgmres did not converge (exit {exit_code})')
