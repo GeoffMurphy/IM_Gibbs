@@ -27,8 +27,10 @@
 # differ from the array mean by tens of mK, so the plain average switches
 # wherever one dish is flagged (54 mK rms, 250-5000x the HI power in every
 # bin), which no template fits; the one-dish solver then diverges. A
-# common-mask average is in the templates' span but still does not converge
-# (2026-12-18, not chased). Run it explicitly with --array=8-9.
+# common-mask average is in the templates' span (not in the code; a scratch
+# test) and stalled through LGMRES stagnation, since fixed (inner_m 150;
+# docs/STATUS.md, 2026-12-30). Without flags D runs: --array=8-9 with
+# EXTRA="--channel-frac 0 --drop-rows 0".
 #
 # Every arm builds the same mock from --mock-seed (the A arms its identical
 # variant), so nothing is shared on disk. Environment variables:

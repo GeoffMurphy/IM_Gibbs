@@ -1681,6 +1681,47 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 
 ## Changelog
 
+### 2026-12-30 — the one-map stall was LGMRES stagnation
+
+The solve that stalled with flagged channels and all four systematic blocks
+(next entry, "Why D is not in run 1") was neither the model nor the
+preconditioner: SciPy's LGMRES Krylov space per restart (`inner_m` 30,
+`outer_k` 3) stagnates on it. Local tests on that setup (1 dish, averaged
+path, 5% of channels flagged, the four blocks):
+
+| | per solve | |
+|---|---|---|
+| `inner_m` 30, `outer_k` 3 (SciPy default) | residual flat at ~1.4e-5 for 150 restarts | never converged |
+| the same, all 6 foreground modes exact in the preconditioner | flat at 4e-6 | never converged |
+| `inner_m` 60, `outer_k` 10 | 7-12 restarts | converged |
+| **`inner_m` 150, `outer_k` 10** | **2-4 restarts, median 207 matvecs** | **10/10 converged** |
+
+The operator was ruled out too: the Woodbury matrix `P` has condition
+number 6.8e3 with or without flags, and `N'^-1 y` is accurate to ~1e-13 on
+data-like vectors. **The defaults are now 150 and 10** (`sampler.INNER_M`,
+`OUTER_K`; `--lgmres-inner-m`, `--lgmres-outer-k` in `run_gibbs.py` and
+`run_multidish.py`). It speeds up unflagged runs as well: the same setup
+without flags takes 62 matvecs per solve instead of 157 (15.6 against
+87 s/sample). Memory: one solve-length vector per inner iteration, ~6.5 MB
+here, so ~1 GB more; peak 4.6 GB for one dish. Every chain before this
+used 30 and 3; where they converged, the result is the same.
+
+**Tried first and dropped: projecting `B Uf` out of every systematic
+template.** It made the solve converge (52 matvecs) and is exact in the
+model's span, but not with the priors: the removed part moves into `f`,
+whose prior was not built for it. In a paired test (no flags, same seed, 30
+samples) the foreground variance ran away (mode 0 2.7e8 against 2e4) and
+P/truth in bins 0-2 went to 100, 6.2, 2.7 against 6.5, 1.3, 1.7. The same
+failure as the multi-dish attempt of 2026-12-15. Projecting the gain block
+alone left bins 1-7 alone but moved bin 0, and did not cure the stall.
+
+What it does not fix: the averaged-map arm D on the *flagged* 8-dish mock.
+There the plain noise-weighted average switches each dish's systematics on
+and off at that dish's flags, which no template set fits; only an average
+over the common unflagged set is in the templates' span, and that is not in
+the code (it was a scratch test, and it stalled -- now, presumably, it
+would not). A flagged D needs that average added first.
+
 ### 2026-12-30 — multi-dish runs on ilifu: run 1 and the no-flag baseline
 
 Two Slurm arrays from `scripts/submit_multidish.sh`: 8 dishes, 2000
@@ -1780,8 +1821,9 @@ without flags. Near-degeneracies accumulate (smooth ground spill; gain ≈ a
 constant times the smooth sky; gain against 1/f, overlap 0.999) and the
 Woodbury preconditioner is not exact under flags. The joint fit escapes it
 because no channel is flagged in every dish. The averaged beam is not the
-cause (0.05 mK rms mismatch). Left open; `--array=8-9` still runs D, and
-with `EXTRA="--channel-frac 0 --drop-rows 0"` it runs as the baseline did.
+cause (0.05 mK rms mismatch). **Since found and fixed: LGMRES stagnation,
+see the entry above.** `--array=8-9` runs D; with
+`EXTRA="--channel-frac 0 --drop-rows 0"` it runs as the baseline did.
 
 **`gain_reference` counted flagged zeros** as data (fixed in PR #8: a
 weighted fit to the unflagged channels; identical when nothing is flagged).
@@ -1805,11 +1847,10 @@ the joint fit with and without flags against one dish. The trace files
 stay on ilifu; the JSON for all 16 runs is ~30 kB and is not committed.
 The figures in `docs/figures/` were made this way.
 
-**Open:** a fair one-dish comparison at `--mock-del-t 1000`; making the
-one-map solver converge with flagged channels and all four blocks (project
-the near-degenerate templates against `B Uf`, which is exact with one map,
-or an exact Woodbury correction); and whether `--tol 1e-6` is enough for
-bin 0 (not yet checked).
+**Open:** a fair one-dish comparison at `--mock-del-t 1000` (running,
+ilifu job 14862311); D with flags, which needs a common-mask average
+before the (now converging) one-map solve can help (entry above); and
+whether `--tol 1e-6` is enough for bin 0 (not yet checked).
 
 ### 2026-12-15/16 — multi-dish joint fit (branch `multidish`)
 
