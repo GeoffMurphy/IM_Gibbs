@@ -63,7 +63,8 @@ from imgibbs.mock import (                                     # noqa: E402
     binned_power, expected_hi_power, load_mock, make_mock, mock_grid,
 )
 from imgibbs.sampler import (                                  # noqa: E402
-    legendre_basis, resolve_gs_solve, run_chain, signal_prior,
+    INNER_M, OUTER_K, legendre_basis, resolve_gs_solve, run_chain,
+    signal_prior,
 )
 
 N_K_BINS = 5                       # default ceiling; kbins_from_crop may return fewer
@@ -82,6 +83,12 @@ def parse_args():
                    help='trace filename suffix (default: _LP<n_modes>_)')
     p.add_argument('--tol', type=float, default=1e-6,
                    help='LGMRES relative tolerance (default: 1e-6)')
+    p.add_argument('--lgmres-inner-m', type=int, default=INNER_M,
+                   help='LGMRES inner iterations per restart (default '
+                        f'{INNER_M}; SciPy\'s 30 stagnates with flags and '
+                        'several systematic blocks)')
+    p.add_argument('--lgmres-outer-k', type=int, default=OUTER_K,
+                   help=f'LGMRES augmentation vectors (default {OUTER_K})')
     p.add_argument('--seed', type=int, default=None,
                    help='numpy random seed for the chain, for reproducible '
                         'chains (the mock has its own, --mock-seed)')
@@ -610,6 +617,8 @@ def main():
               'n_modes': n_modes, 'n_samples': args.n_samples,
               'T_sys': T_SYS, 'del_nu_Hz': DEL_NU, 'del_t_s': del_t,
               'tol': args.tol, 'seed': args.seed, 'flagging': flagging,
+              'lgmres_inner_m': args.lgmres_inner_m,
+              'lgmres_outer_k': args.lgmres_outer_k,
               'burn': burn,
               'S_start': args.S_start, 'S_start_scale': args.S_start_scale,
               'n_kbins_max': args.n_kbins, 'S_start_pk': pk0.tolist(),
@@ -671,6 +680,7 @@ def main():
         fg_dense_modes=args.fg_dense_modes, fg_beam_groups=args.fg_beam_groups,
         fg_refresh=args.fg_refresh, f_prior_mean=args.f_prior_mean,
         fix_S=args.fix_S, mean_from=burn,
+        inner_m=args.lgmres_inner_m, outer_k=args.lgmres_outer_k,
         sample_dir=sample_dir, suffix=suffix,
         save_x_every=args.save_x_every, save_S=args.save_S)
 

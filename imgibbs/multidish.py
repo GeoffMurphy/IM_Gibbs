@@ -55,7 +55,7 @@ from .mock import (
     _systematic_names, component_seeds, drift_footprint, foreground_cube,
     hi_cube, mock_grid, noise_rms, systematic_cube,
 )
-from .sampler import signal_prior
+from .sampler import INNER_M, OUTER_K, signal_prior
 from .systematics import (
     CompositeBasis, SystematicBasis, atmosphere_basis, groundspill_cube,
     spectral_templates, gain_basis, gain_reference,
@@ -561,7 +561,8 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
                         beam_threshold=1e-3, fg_dense_modes=3,
                         fg_beam_groups=5, fg_refresh=20, mean_from=0,
                         sample_dir=None, suffix='', save_x_every=0,
-                        maxiter=1000, solve_log_every=0,
+                        maxiter=1000, inner_m=INNER_M, outer_k=OUTER_K,
+                        solve_log_every=0,
                         fg_block_mode='summed', shared=None, progress=True,
                         log=print):
     """Run one Gibbs chain on several dishes jointly.
@@ -584,8 +585,9 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
     which is cheaper but, with per-dish flags and beams, wrong enough that
     smooth wide-prior templates (ground spill, atmosphere) stall the solve.
 
-    ``maxiter`` caps lgmres's outer iterations per solve. With
-    ``solve_log_every`` > 0 the true relative residual is logged every that
+    ``maxiter`` caps lgmres's outer iterations per solve; ``inner_m`` and
+    ``outer_k`` set its Krylov space per restart
+    (:data:`imgibbs.sampler.INNER_M`). With ``solve_log_every`` > 0 the true relative residual is logged every that
     many outer iterations (one extra matvec each), to diagnose a slow solve.
     """
     if seed is not None:
@@ -701,7 +703,7 @@ def run_multidish_chain(dishes, evecs, S, sig_k, idxs, dc_index, n_samples,
                         f'{res:.2e}, {A_calls[0] - n0} matvecs, '
                         f'{time.time() - t_solve:.0f} s')
         x, code = lgmres(L, b, x0=x, rtol=tol, atol=0, M=M, maxiter=maxiter,
-                         callback=cb)
+                         inner_m=inner_m, outer_k=outer_k, callback=cb)
         matvecs.append(A_calls[0] - n0)
         if code != 0:
             log(f'  [{rr}] lgmres did not converge (exit {code})')

@@ -58,7 +58,9 @@ from imgibbs.multidish import (                                # noqa: E402
     COMMON_FRAC, MODEL_BLOCKS, PRIORS, SPILL_SCATTER, average_dishes, make_multidish_mock, mean_beam,
     model_systematics, run_multidish_chain,
 )
-from imgibbs.sampler import legendre_basis, signal_prior      # noqa: E402
+from imgibbs.sampler import (                                  # noqa: E402
+    INNER_M, OUTER_K, legendre_basis, signal_prior,
+)
 
 
 def parse_args():
@@ -77,6 +79,12 @@ def parse_args():
                         '(summed) or from the effective dish')
     p.add_argument('--maxiter', type=int, default=1000,
                    help='lgmres outer iterations per solve')
+    p.add_argument('--lgmres-inner-m', type=int, default=INNER_M,
+                   help='lgmres inner iterations per restart (default '
+                        f'{INNER_M}; SciPy\'s 30 stagnates on the one-map '
+                        'solve with flags and the four blocks)')
+    p.add_argument('--lgmres-outer-k', type=int, default=OUTER_K,
+                   help=f'lgmres augmentation vectors (default {OUTER_K})')
     p.add_argument('--solve-log-every', type=int, default=0,
                    help='log the true residual every N outer iterations')
     p.add_argument('--n-kbins', type=int, default=12)
@@ -129,6 +137,11 @@ def parse_args():
     m.add_argument('--mock-identical', action='store_true',
                    help='identical dishes (the exactness control)')
     m.add_argument('--width-scatter', type=float, default=0.01)
+    m.add_argument('--tsys-scatter', type=float, default=0.1,
+                   help='fractional scatter of each dish\'s noise rms; 0 '
+                        'gives a one-dish mock exactly the combined '
+                        'sensitivity (with 0.1 and seed 0 a lone dish draws '
+                        '0.83, 8 dishes combine to 0.99)')
     m.add_argument('--ripple-scatter', type=float, default=0.5)
     m.add_argument('--channel-frac', type=float, default=0.05)
     m.add_argument('--drop-rows', type=int, default=3)
@@ -179,7 +192,7 @@ def main():
         del_t=args.mock_del_t, width_scatter=args.width_scatter,
         ripple_scatter=args.ripple_scatter, channel_frac=args.channel_frac,
         drop_rows=args.drop_rows, drop_frac=args.drop_frac,
-        spill_scatter=args.spill_scatter,
+        spill_scatter=args.spill_scatter, tsys_scatter=args.tsys_scatter,
         identical=args.mock_identical)
     print(mm.summary())
     print(f'mock built   : {time.time() - t0:.0f} s; FFT workers '
@@ -241,6 +254,7 @@ def main():
             fg_dense_modes=args.fg_dense_modes, mean_from=burn,
             sample_dir=sample_dir, suffix=suffix,
             save_x_every=args.save_x_every, maxiter=args.maxiter,
+            inner_m=args.lgmres_inner_m, outer_k=args.lgmres_outer_k,
             solve_log_every=args.solve_log_every,
             fg_block_mode=args.fg_block, shared=shared)
         n_g = [0 if d.sys_basis is None else d.sys_basis.n_params
@@ -262,7 +276,8 @@ def main():
             beam_threshold=args.beam_threshold,
             fg_dense_modes=args.fg_dense_modes, f_prior_mean='zero',
             mean_from=burn, sample_dir=sample_dir, suffix=suffix,
-            save_x_every=args.save_x_every)
+            save_x_every=args.save_x_every, maxiter=args.maxiter,
+            inner_m=args.lgmres_inner_m, outer_k=args.lgmres_outer_k)
         n_g = [0 if basis is None else basis.n_params]
 
     # meta (from kbins_from_crop) first: the keys below override its own.
