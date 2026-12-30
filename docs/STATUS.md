@@ -4,8 +4,8 @@ The working record for this repository: what the current configuration is, why
 it is that way, and what is still wrong with it. Read this before trusting a
 number out of here.
 
-Last substantive update: 2026-12-16 (multi-dish joint fit; atmosphere and
-multiplicative gain blocks).
+Last substantive update: 2026-12-30 (multi-dish runs on ilifu: the joint
+fit against the averaged map; changelog entry of that date).
 
 > **Since 2026-11-05 nothing here reads observational data.** Every notebook,
 > script and test runs on mocks built by `imgibbs.mock` — FastBox H I and
@@ -1680,6 +1680,130 @@ runtime at once, and is a much cheaper fix than reworking `S_samp`.
 ---
 
 ## Changelog
+
+### 2026-12-30 — multi-dish runs on ilifu: run 1 and the no-flag baseline
+
+Two Slurm arrays from `scripts/submit_multidish.sh`: 8 dishes, 2000
+samples, ground spill + 1/f + leakage + gain per dish, no atmosphere, mock
+seed 0, `--mock-del-t` 1000 s (the default), burn 500 below (50 for A).
+**Run 1** has the default flags (5% of channels and 3 scan rows per dish);
+the **baseline** is the same mock with none (`--channel-frac 0 --drop-rows
+0`), so that the averaged-map arm D can run at all (below). Numbers are
+posterior median and 16-84% of P(k) over the injected H I's P(k), split-
+chain R-hat per run. Bins 8-11 are beam-invisible and never converge; they
+are left out.
+
+| bin | k [Mpc⁻¹] | joint, no flags | average, no flags | joint, flagged (run 1) | 1 dish, 2x noise (`snr05`) |
+|---|---|---|---|---|---|
+| 0 | 0.055 | 0.94 [0.69, 1.27] | 1.30 [0.95, 1.78] | 0.63 [0.40, 0.91] | 0.49 [0.18, 0.99] |
+| 1 | 0.078 | 0.97 [0.81, 1.14] | 1.00 [0.81, 1.20] | 1.03 [0.87, 1.23] | 0.87 [0.53, 1.19] |
+| 2 | 0.111 | 1.18 [1.03, 1.35] | 1.21 [1.08, 1.36] | 1.14 [0.99, 1.32] | 0.81 [0.59, 1.12] |
+| 3 | 0.158 | 0.96 [0.84, 1.14] | 0.93 [0.80, 1.05] | 0.98 [0.86, 1.17] | 1.17 [0.92, 1.49] |
+| 4 | 0.224 | 1.00 [0.88, 1.14] | 1.01 [0.89, 1.14] | 1.02 [0.89, 1.16] | 1.31 [1.07, 1.56] |
+| 5 | 0.318 | 0.83 [0.73, 0.93] | 0.81 [0.73, 0.91] | 0.80 [0.70, 0.90] | 0.77 [0.56, 1.03] |
+| 6 | 0.452 | 0.81 [0.71, 0.96] | 0.76 [0.65, 0.88] | 0.88 [0.77, 1.04] | 0.59 [0.45, 0.79] |
+| 7 | 0.643 | 0.75 [0.67, 0.86] | 0.72 [0.62, 0.87] | 0.75 [0.67, 0.86] | 1.33 [0.93, 1.65] |
+
+(S started at the expected power, `x1`; the `flat` starts agree.) Medians
+of every run:
+
+| run | n | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | max R-hat, bins 0-5 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| run 1 A joint | 150 | 1.11 | 1.05 | 1.23 | 1.04 | 0.99 | 0.84 | 0.84 | 0.83 | 1.89 |
+| run 1 A average | 150 | 0.87 | 1.10 | 1.17 | 1.04 | 1.08 | 0.92 | 0.77 | 0.79 | 1.11 |
+| run 1 B x0.5 | 1500 | 0.61 | 1.07 | 1.09 | 0.96 | 1.02 | 0.77 | 0.89 | 0.79 | 1.07 |
+| run 1 B x1 | 1500 | 0.63 | 1.03 | 1.14 | 0.98 | 1.02 | 0.80 | 0.88 | 0.75 | 1.08 |
+| run 1 B x2 | 1500 | 0.71 | 1.08 | 1.13 | 0.95 | 0.99 | 0.78 | 0.89 | 0.75 | 1.06 |
+| run 1 B flat | 1500 | 0.63 | 1.03 | 1.14 | 0.93 | 1.01 | 0.80 | 0.89 | 0.78 | 1.06 |
+| run 1 C x1 | 1500 | 0.59 | 1.07 | 1.17 | 0.94 | 0.97 | 0.77 | 0.92 | 0.82 | 1.10 |
+| run 1 C flat | 1500 | 0.64 | 1.07 | 1.11 | 0.94 | 1.03 | 0.78 | 0.94 | 0.75 | 1.10 |
+| no flags B x1 | 1500 | 0.94 | 0.97 | 1.18 | 0.96 | 1.00 | 0.83 | 0.81 | 0.75 | 1.09 |
+| no flags B flat | 1500 | 0.91 | 0.95 | 1.17 | 0.91 | 1.00 | 0.83 | 0.82 | 0.78 | 1.07 |
+| no flags D x1 | 1500 | 1.30 | 1.00 | 1.21 | 0.93 | 1.01 | 0.81 | 0.76 | 0.72 | 1.03 |
+| no flags D flat | 1500 | 1.30 | 0.99 | 1.23 | 0.95 | 0.99 | 0.82 | 0.83 | 0.75 | 1.12 |
+
+What it shows:
+
+- **On the same data, the joint fit is no more precise than fitting the
+  noise-weighted average map.** Without flags, B and D agree in bins 1-7
+  and their intervals are the same width (16-84% over the median, bins
+  1-7: 0.24-0.34 joint, 0.22-0.39 average). Per-dish beams that differ by
+  ~1% in width and per-dish systematics of tens of mK do not cost the
+  average map anything measurable at this noise level.
+- **Bin 0 is the one difference**: joint 0.94, average 1.30, about 1σ
+  apart on the same realisation. A hint that the average map leaves some
+  low-k residual (each dish's systematics switching at its own flags and
+  mask edges, under one template set), not a result.
+- **The joint fit's advantage is that it runs with flags.** The averaged
+  arm stalls when channels are flagged (below); the joint fit, where no
+  channel is flagged in every dish, does not. Flags cost the joint fit in
+  bin 0 only: 0.94 without, 0.63 with, interval 0.61 → 0.80 of the median;
+  bins 1-7 do not move.
+- **Bins 5-7 at ~0.8** appear in every arm, A (identical dishes, no
+  systematics) included: a beam effect, not the systematics or the joint
+  model.
+- **C == B**: giving every dish the array-mean beam costs nothing at 1%
+  width scatter. **A joint == A average** within its (short) chains, as the
+  exact checks say it must.
+- **The comparison with one dish is not like for like.** The single-dish
+  `snr05` chains (job 14611839) used `del_t` = 256 s; the multi-dish mocks
+  use 1000 s for the combined array, so the one dish has 2x the noise rms,
+  and its mock has no gain block. Its intervals are ~2x wider (bins 1-5:
+  0.38-0.76 of the median against 0.24-0.34) mostly for that reason. Bin 6
+  is low in every single-dish start (0.11-0.59) and not with 8 dishes;
+  whether that is the sensitivity or the dishes cannot be told apart here.
+  A fair comparison needs a one-dish chain at `--mock-del-t 1000` with the
+  same four systematics.
+
+**Convergence.** R-hat ≤ 1.12 in bins 0-5 for every B, C and D run. B flat
+has bins 6-7 at 1.4 in both arrays (the same chain seed, 104): treat those
+two bins in that run as unconverged. The A arms ran 200 samples (they carry
+no systematics and are only an exactness check), too few for R-hat to mean
+much (A joint bin 3: 1.89).
+
+**Why D is not in run 1, and the one-map solver.** The averaged map of a
+flagged multi-dish mock switches each dish's systematics on and off at that
+dish's flags: 54 mK rms, 250-5000x P_HI in every bin, which no template set
+fits. Averaging over the common unflagged set puts it back in the span of
+the templates (residual ~0), but the solve still stalls. Local one-dish
+tests (lgmres capped, matvecs per solve) traced it to the one-map solver
+itself, not to averaging: `run_chain`, or the joint code with one dish,
+stalls (median 4658 matvecs) with fully flagged channels and all four
+blocks; each block alone converges with flags (ground spill + gain slowly,
+608), all but gain converges (13-14 outer iterations), and nothing stalls
+without flags. Near-degeneracies accumulate (smooth ground spill; gain ≈ a
+constant times the smooth sky; gain against 1/f, overlap 0.999) and the
+Woodbury preconditioner is not exact under flags. The joint fit escapes it
+because no channel is flagged in every dish. The averaged beam is not the
+cause (0.05 mK rms mismatch). Left open; `--array=8-9` still runs D, and
+with `EXTRA="--channel-frac 0 --drop-rows 0"` it runs as the baseline did.
+
+**`gain_reference` counted flagged zeros** as data (fixed in PR #8: a
+weighted fit to the unflagged channels; identical when nothing is flagged).
+With 2 of 40 channels flagged the reference was off by up to 0.23 K on a
+0.54 K sky. Run 1 used the old one; with the gain injected at 1e-3 rms the
+error is ≤ ~0.2 mK, under the 0.46 mK H I rms. The baseline has no flags
+and is unaffected. The fix does not cure the stall.
+
+**Cost on ilifu** (8 CPUs, 2000 samples): run 1 B and C 28-47 h, A < 1 h;
+baseline B 35-38 h (64-67 s/sample, median 54 matvecs per solve), D 14-22 h
+(25-40 s/sample, 87 matvecs). One solve in D flat (sample 761) hit
+`--maxiter`; none in B.
+`submit_multidish.sh` now asks for 6 days.
+
+**Reproduce the numbers and the figure.**
+`multidish_summary.py ROOT --burn 500 --json pk.json` once per output root
+(add `--match 'snr05_*'` for single-dish runs; the A arms need `--burn 50`),
+then `multidish_figure.py pk.json --prior x1` (or `flat`) writes
+`multidish_pk_<prior>.{png,pdf}`: joint against average without flags, and
+the joint fit with and without flags against one dish. The trace files
+stay on ilifu; the JSON for all 16 runs is ~30 kB.
+
+**Open:** a fair one-dish comparison at `--mock-del-t 1000`; making the
+one-map solver converge with flagged channels and all four blocks (project
+the near-degenerate templates against `B Uf`, which is exact with one map,
+or an exact Woodbury correction); and whether `--tol 1e-6` is enough for
+bin 0 (not yet checked).
 
 ### 2026-12-15/16 — multi-dish joint fit (branch `multidish`)
 
